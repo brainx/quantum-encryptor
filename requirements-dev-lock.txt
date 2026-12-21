@@ -1497,9 +1497,9 @@ sphinx-autodoc-typehints==3.13.7 \
     --hash=sha256:7367a6736a0d779bfee4533217fa784b6cadb4f5466b5ea47e722e9fcf0946e8 \
     --hash=sha256:c090ee6cb2c9e0a86074be9c288915ea3519e0992c77c5fb3b00fbfe61d50d1f
     # via -r requirements-dev.txt
-sphinx-rtd-theme==3.1.0 \
-    --hash=sha256:1785824ae8e6632060490f67cf3a72d404a85d2d9fc26bce3619944de5682b89 \
-    --hash=sha256:b44276f2c276e909239a4f6c955aa667aaafeb78597923b1c60babc76db78e4c
+sphinx-rtd-theme==3.1.1 \
+    --hash=sha256:32a12af425b82d688459d0bec5ce5822fff7e72550afa06c53d131edfa173cbf \
+    --hash=sha256:a075b2114163d74050edb00c8b693d8ef29090ec0c3766ae729283520c4eb777
     # via -r requirements-dev.txt
 sphinxcontrib-applehelp==2.0.0 \
     --hash=sha256:2f29ef331735ce958efa4734873f084941970894c6090408b079c61b2e1c06d1 \
