@@ -30,6 +30,18 @@ async function prepare(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("VerifyFileWorkflow", () => {
+  it.each([2, 3])("accepts only a verification report confirming the inspected group size (received %i)", async count => {
+    const user = userEvent.setup();
+    const inspectFile = vi.fn().mockResolvedValue({ ...inspection, metadata: { ...inspection.metadata, formatVersion: 5, recipientCount: 2 } });
+    const verify = vi.fn().mockResolvedValue({ ...verified, formatVersion: 5, recipientCount: count });
+    render(<VerifyFileWorkflow health={READY_HEALTH} inspectFile={inspectFile} inspectKey={inspectPrivate()} verify={verify} />);
+    await prepare(user);
+    expect(screen.getByText("Recipients").nextElementSibling).toHaveTextContent("2");
+    await user.click(screen.getByRole("button", { name: "Verify file" }));
+    if (count === 2) expect(await screen.findByText("File authenticated")).toBeVisible();
+    else expect(await screen.findByText(/did not return a complete authentication report/)).toBeVisible();
+  });
+
   it("requires advertised support and allows metadata inspection without the native backend", async () => {
     const inspectFile = vi.fn().mockResolvedValue(inspection);
     const { rerender } = render(<VerifyFileWorkflow health={{ ...READY_HEALTH, supportsFileVerification: undefined }} />);

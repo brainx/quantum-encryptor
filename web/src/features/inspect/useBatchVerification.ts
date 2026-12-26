@@ -2,7 +2,7 @@ import { useCallback } from "react";
 import { ApiError, type FileVerification, type VerifyFileOperation } from "../../api";
 import { safeOperationError } from "../../api/errors";
 import { useBatchFiles, validateBatchFiles, type BatchFileItem } from "../../hooks/useBatchFiles";
-import { isPublicKeyFingerprint } from "../../lib/recipientFingerprint";
+import { isPublicKeyFingerprint, validRecipientCount } from "../../lib/recipientFingerprint";
 
 export type BatchVerificationItem = BatchFileItem<FileVerification>;
 type VerificationLimits = { kem: string; maxFileBytes: number; maxEncryptedFileBytes: number };
@@ -23,7 +23,7 @@ export function useBatchVerification(verify: VerifyFileOperation) {
     startFiles(files.map((file) => ({ file, outputFilename: file.name })), async (file, _filename, signal) => {
       const report = await verify(file, privateKey, password, signal);
       if (report?.ok !== true || report.verified !== true || report.kem !== limits.kem ||
-          ![3, 4].includes(report.formatVersion) || !Number.isSafeInteger(report.bytesVerified) ||
+          !validRecipientCount(report) || !Number.isSafeInteger(report.bytesVerified) ||
           report.bytesVerified < 0 || report.bytesVerified > Math.min(limits.maxFileBytes, file.size) ||
           !isPublicKeyFingerprint(report.publicKeyFingerprint) ||
           (fingerprint !== null && fingerprint !== report.publicKeyFingerprint)) {
@@ -32,6 +32,7 @@ export function useBatchVerification(verify: VerifyFileOperation) {
       fingerprint = report.publicKeyFingerprint;
       // Keep only the documented public report fields, never extra response data.
       return { ok: true, verified: true, kem: report.kem, formatVersion: report.formatVersion,
+        ...(report.recipientCount !== undefined ? { recipientCount: report.recipientCount } : {}),
         bytesVerified: report.bytesVerified, publicKeyFingerprint: report.publicKeyFingerprint };
     });
   }, [startFiles, verify]);
@@ -59,6 +60,7 @@ export function batchVerificationReport(items: readonly BatchVerificationItem[])
       status: item.status === "complete" ? "authenticated" : item.status,
       ...(item.result ? { verification: {
         kem: item.result.kem, formatVersion: item.result.formatVersion, bytesVerified: item.result.bytesVerified,
+        ...(item.result.recipientCount !== undefined ? { recipientCount: item.result.recipientCount } : {}),
         publicKeyFingerprint: item.result.publicKeyFingerprint
       } } : {}),
       ...(item.error ? { error: item.error } : {})

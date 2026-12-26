@@ -19,6 +19,7 @@ This project follows a practical semantic-versioning style.
 
 ### Added
 
+- Encrypt a file once for up to 16 recipients through the web app, local API or CLI, including batch encryption, large-file jobs and CLI directory backups. Multi-recipient files require a version 5 reader. Single-recipient writes stay on version 4.
 - Large-file web jobs with upload and processing progress, cancellation, expiring private temporary results, direct streaming downloads, and shared background-worker admission for cryptographic operations.
 - Bounded-memory CLI encryption, decryption, inspection, and verification up to 1 GiB, with two-pass authenticated decryption, atomic output publication, and a configurable lower size limit.
 - Batch decryption with a shared private key, independent authentication errors, explicit plaintext downloads, cancellation, and clear-result controls.

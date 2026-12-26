@@ -109,7 +109,7 @@ jobs:
         run: python -m pip_audit -r requirements-dev-lock.txt
 
       - name: Run Python security lint
-        run: python -m bandit -q -r crypto_core.py pqc_agent_tools.py ui_helpers.py api_app.py
+        run: python -m bandit -q -r crypto_container.py crypto_core.py pqc_agent_cli.py pqc_agent_tools.py ui_helpers.py api_app.py api_recipients.py api_uploads.py
 
       - name: Install frontend dependencies
         run: npm ci
@@ -126,6 +126,10 @@ jobs:
       - name: Run Python tests
         run: >
           PYTHON=python ./test.sh
+          --cov=api_recipients
+          --cov=api_uploads
+          --cov=crypto_container
+          --cov=pqc_agent_cli
           --cov=crypto_core
           --cov=pqc_agent_tools
           --cov=ui_helpers
@@ -152,12 +156,16 @@ jobs:
           from importlib.util import find_spec
           import sys
 
+          import api_recipients
+          import api_uploads
+          import crypto_container
+          import pqc_agent_cli
           import api_app
           import pqc_agent_tools
           import ui_helpers
 
           prefix = Path(sys.prefix).resolve()
-          for module in (api_app, pqc_agent_tools, ui_helpers):
+          for module in (api_app, api_recipients, api_uploads, crypto_container, pqc_agent_cli, pqc_agent_tools, ui_helpers):
               module_path = Path(module.__file__).resolve()
               assert module_path.is_relative_to(prefix), (module.__name__, module_path, prefix)
           assert find_spec("pqc_app") is None

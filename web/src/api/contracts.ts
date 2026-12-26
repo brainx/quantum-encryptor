@@ -1,5 +1,8 @@
 export type CapabilityName = "inspect" | "generate" | "encrypt" | "decrypt";
 
+export const MAX_RECIPIENTS = 16;
+export const MULTI_RECIPIENT_FORMAT_VERSION = 5;
+
 export type Capability = {
   available: boolean;
   reason: string;
@@ -11,6 +14,8 @@ export type Health = {
   supportsPublicKeyRecovery?: boolean;
   supportsFileVerification?: boolean;
   supportsRecipientFingerprint?: boolean;
+  maxRecipients?: number;
+  multiRecipientFormatVersion?: number;
   largeFiles?: {
     available: boolean;
     maxPlaintextBytes: number;
@@ -109,6 +114,7 @@ export type EncryptedFileInspection = {
   authenticated: false;
   metadata: {
     formatVersion: number;
+    recipientCount?: number;
     kem: string;
     headerBytes: number;
     kemCiphertextBytes: number;
@@ -123,6 +129,7 @@ export type FileVerification = {
   verified: true;
   kem: string;
   formatVersion: number;
+  recipientCount?: number;
   bytesVerified: number;
   publicKeyFingerprint: string;
 };
@@ -137,9 +144,11 @@ export type VerifyFileOperation = (
 
 export type InspectKeyOperation = (file: File, signal?: AbortSignal) => Promise<KeyInspectResult>;
 export type GenerateKeysOperation = (password: string, signal?: AbortSignal) => Promise<GeneratedKeys>;
+export type RecipientKey = { file: File; fingerprint: string };
+export type EncryptionKeys = File | { recipients: readonly RecipientKey[] };
 export type EncryptFileOperation = (
   file: File,
-  publicKey: File,
+  publicKey: EncryptionKeys,
   outputFilename: string,
   signal?: AbortSignal,
   expectedRecipientFingerprint?: string

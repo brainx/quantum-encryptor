@@ -1,6 +1,5 @@
 # crypto_core.py
 import os
-import struct
 import logging
 import base64
 import hashlib
@@ -12,10 +11,20 @@ import importlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple, Dict, Any, Protocol
+from typing import Optional, Tuple, Dict, Any, Iterator
 
 # Configuration
 from crypto_config import cfg
+from crypto_container import (
+    EncryptedFileHeader as EncryptedFileHeader,
+    EncryptedFileMetadata as EncryptedFileMetadata,
+    FileFormatError as FileFormatError,
+    RecipientSlot,
+    UnsupportedAlgorithmError as UnsupportedAlgorithmError,
+    build_header,
+    read_header,
+    unwrap_key,
+)
 
 # Cryptography Libraries
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -23,6 +32,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import x25519
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.keywrap import InvalidUnwrap
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 from cryptography.exceptions import InvalidTag, InvalidKey  # For password decryption
 from cryptography.hazmat.backends import default_backend
@@ -44,14 +54,6 @@ class CryptoCoreError(RuntimeError):
 
 class CryptoDependencyError(CryptoCoreError):
     """Raised when a required cryptography backend is unavailable."""
-
-
-class UnsupportedAlgorithmError(ValueError):
-    """Raised when a KEM identifier is not supported by this application."""
-
-
-class FileFormatError(ValueError):
-    """Raised when an encrypted file header or payload format is invalid."""
 
 
 class PasswordRequiredError(CryptoCoreError):
@@ -88,54 +90,6 @@ class InvalidRecipientFingerprintError(ValueError):
 
 class RecipientFingerprintMismatchError(ValueError):
     """Raised when the loaded public key differs from the expected recipient."""
-
-
-@dataclass(frozen=True)
-class EncryptedFileMetadata:
-    """Non-secret encrypted-container metadata."""
-
-    version: int
-    kem_alg: str
-    header_bytes: int
-    kem_ciphertext_bytes: int
-    x25519_ciphertext_bytes: int
-    encrypted_payload_bytes: int
-    total_bytes: int
-
-
-@dataclass(frozen=True)
-class EncryptedFileHeader:
-    """Bounded, unauthenticated container header shared by bytes and stream readers."""
-
-    version: int
-    kem_alg: str
-    header_aad: bytes
-    ciphertext_kem: bytes
-    x25519_ephemeral_public: bytes
-    nonce: bytes
-
-    def metadata(self, payload_bytes: int) -> EncryptedFileMetadata:
-        return EncryptedFileMetadata(
-            version=self.version,
-            kem_alg=self.kem_alg,
-            header_bytes=len(self.header_aad),
-            kem_ciphertext_bytes=len(self.ciphertext_kem),
-            x25519_ciphertext_bytes=len(self.x25519_ephemeral_public),
-            encrypted_payload_bytes=payload_bytes,
-            total_bytes=len(self.header_aad) + payload_bytes,
-        )
-
-
-@dataclass(frozen=True)
-class EncryptedFileParts:
-    """Parsed encrypted-container parts used for decryption."""
-
-    metadata: EncryptedFileMetadata
-    header_aad: bytes
-    ciphertext_kem: bytes
-    x25519_ephemeral_public: bytes
-    nonce: bytes
-    encrypted_data_aes: bytes
 
 
 @dataclass(frozen=True)
@@ -1182,79 +1136,25 @@ def rewrap_private_key_pem(pem_content: str, current_password: str, new_password
         del raw_private_key
 
 
-class _BinaryReader(Protocol):
-    def read(self, size: int = -1) -> bytes: ...
-
-
-def _read_encrypted_file_header(source: _BinaryReader) -> EncryptedFileHeader:
-    header = bytearray()
-
-    def read_exact(size: int, label: str) -> bytes:
-        data = bytearray()
-        while len(data) < size:
-            part = source.read(size - len(data))
-            if not isinstance(part, bytes) or len(part) > size - len(data):
-                raise OSError("Binary source returned invalid data.")
-            if not part:
-                raise FileFormatError(f"Truncated header ({label}).")
-            data.extend(part)
-        header.extend(data)
-        return bytes(data)
-
-    fixed = read_exact(struct.calcsize(cfg.HEADER_BASE_FORMAT), "fixed header")
-    magic, version = struct.unpack(cfg.HEADER_BASE_FORMAT, fixed)
-    if magic != cfg.MAGIC_BYTES:
-        raise FileFormatError("Invalid magic bytes.")
-    if version not in cfg.SUPPORTED_FORMAT_VERSIONS:
-        raise FileFormatError("Unsupported encrypted-file format version.")
-    alg_len = struct.unpack(">H", read_exact(2, "KEM algo len"))[0]
-    if alg_len == 0 or alg_len > cfg.MAX_KEM_ALG_NAME_BYTES:
-        raise FileFormatError("Implausible KEM algorithm length in header.")
-    try:
-        kem_alg = read_exact(alg_len, "KEM algo name").decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise FileFormatError("KEM algorithm name is not valid UTF-8.") from exc
-    if version == cfg.FORMAT_VERSION:
-        if not is_hybrid_key_algorithm(kem_alg):
-            raise UnsupportedAlgorithmError("Version 4 requires a supported hybrid suite.")
-    elif not is_allowed_kem_algorithm(kem_alg):
-        raise UnsupportedAlgorithmError("Unsupported legacy KEM algorithm in encrypted file.")
-    kem_ct_len = struct.unpack(">I", read_exact(4, "KEM CT len"))[0]
-    if kem_ct_len == 0 or kem_ct_len > cfg.MAX_KEM_CIPHERTEXT_BYTES:
-        raise FileFormatError("Implausible KEM ciphertext length.")
-    ciphertext_kem = read_exact(kem_ct_len, "KEM CT")
-    x25519_public = (
-        read_exact(cfg.X25519_KEY_BYTES, "X25519 ephemeral public key") if version == cfg.FORMAT_VERSION else b""
-    )
-    nonce = read_exact(cfg.AES_NONCE_BYTES, "Nonce")
-    return EncryptedFileHeader(version, kem_alg, bytes(header), ciphertext_kem, x25519_public, nonce)
-
-
-def _parse_encrypted_file_parts(encrypted_blob: bytes) -> EncryptedFileParts:
+def _parse_encrypted_file_parts(encrypted_blob: bytes) -> tuple[EncryptedFileHeader, bytes]:
     if not encrypted_blob:
         raise FileFormatError("Encrypted input is empty.")
     if len(encrypted_blob) > cfg.MAX_ENCRYPTED_FILE_BYTES:
         raise SizeLimitError("Encrypted input exceeds maximum supported size.")
     with io.BytesIO(encrypted_blob) as input_buffer:
-        header = _read_encrypted_file_header(input_buffer)
+        header = read_header(input_buffer)
         encrypted_data_aes = input_buffer.read()
     if len(encrypted_data_aes) < cfg.AES_TAG_BYTES:
         raise FileFormatError("AES-GCM payload is shorter than the authentication tag.")
     if len(encrypted_data_aes) > cfg.MAX_FILE_BYTES + cfg.AES_TAG_BYTES:
         raise SizeLimitError("AES-GCM payload exceeds maximum supported size.")
-    return EncryptedFileParts(
-        metadata=header.metadata(len(encrypted_data_aes)),
-        header_aad=header.header_aad,
-        ciphertext_kem=header.ciphertext_kem,
-        x25519_ephemeral_public=header.x25519_ephemeral_public,
-        nonce=header.nonce,
-        encrypted_data_aes=encrypted_data_aes,
-    )
+    return header, encrypted_data_aes
 
 
 def inspect_encrypted_file_strict(encrypted_blob: bytes) -> EncryptedFileMetadata:
     """Parse non-secret encrypted-container metadata without using the native backend."""
-    return _parse_encrypted_file_parts(encrypted_blob).metadata
+    header, payload = _parse_encrypted_file_parts(encrypted_blob)
+    return header.metadata(len(payload))
 
 
 def inspect_encrypted_file(encrypted_blob: bytes) -> Optional[Dict[str, Any]]:
@@ -1269,6 +1169,7 @@ def inspect_encrypted_file(encrypted_blob: bytes) -> Optional[Dict[str, Any]]:
             "x25519_ciphertext_bytes": metadata.x25519_ciphertext_bytes,
             "encrypted_payload_bytes": metadata.encrypted_payload_bytes,
             "total_bytes": metadata.total_bytes,
+            **({"recipient_count": metadata.recipient_count} if metadata.version == cfg.MULTI_FORMAT_VERSION else {}),
         }
     except (FileFormatError, UnsupportedAlgorithmError, SizeLimitError) as exc:
         logger.error(str(exc))
@@ -1278,116 +1179,119 @@ def inspect_encrypted_file(encrypted_blob: bytes) -> Optional[Dict[str, Any]]:
 # --- File Encryption / Decryption ---
 
 
+def _encapsulate(recipient: tuple[bytes, bytes], algorithm: str) -> tuple[RecipientSlot, bytes]:
+    recipient_public, mlkem_public = recipient
+    with _require_oqs().KeyEncapsulation(algorithm) as kem:
+        if kem.details.get("length_public_key", len(mlkem_public)) != len(mlkem_public):
+            raise InvalidKeyFormatError("Public key length does not match the selected suite.")
+        ciphertext, mlkem_secret = kem.encap_secret(mlkem_public)
+        if not 0 < len(ciphertext) <= cfg.MAX_KEM_CIPHERTEXT_BYTES or kem.details.get(
+            "length_ciphertext", len(ciphertext)
+        ) != len(ciphertext):
+            raise CryptoCoreError("KEM encapsulation returned an invalid ciphertext length.")
+    ephemeral = x25519.X25519PrivateKey.generate()
+    ephemeral_public = ephemeral.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    x_secret = ephemeral.exchange(x25519.X25519PublicKey.from_public_bytes(recipient_public))
+    secret = derive_hybrid_symmetric_key(mlkem_secret, x_secret, ephemeral_public, recipient_public, cfg.HYBRID_KEM_ALG)
+    return RecipientSlot(ciphertext, ephemeral_public), secret
+
+
+def new_encryption_header(public_key: bytes | tuple[bytes, ...], kem_alg: str) -> tuple[EncryptedFileHeader, bytes]:
+    """Validate the entire set before doing any native work or starting a payload."""
+    if kem_alg != cfg.HYBRID_KEM_ALG:
+        raise UnsupportedAlgorithmError("New encryption requires the ML-KEM-768+X25519-v2 suite.")
+    keys: tuple[bytes, ...]
+    if isinstance(public_key, bytes):
+        keys = (public_key,)
+    elif isinstance(public_key, tuple) and 2 <= len(public_key) <= cfg.MAX_RECIPIENTS:
+        keys = public_key
+    else:
+        raise InvalidKeyFormatError("Invalid recipient count.")
+    if any(not isinstance(key, bytes) for key in keys) or len(set(keys)) != len(keys):
+        raise InvalidKeyFormatError("Each recipient needs a distinct public key.")
+    recipients = [unpack_hybrid_key(key, "public") for key in keys]
+    algorithm = resolve_kem_algorithm(cfg.KEM_ALG)
+    return build_header([_encapsulate(recipient, algorithm) for recipient in recipients])
+
+
+def _recipient_secret(
+    slot: RecipientSlot, algorithm: str, mlkem_private: bytes, recipient: x25519.X25519PrivateKey | None, suite: str
+) -> bytes:
+    shared = _decapsulate_shared_secret(_require_oqs(), algorithm, mlkem_private, slot.kem_ciphertext)
+    if recipient is None:
+        return derive_symmetric_key_hkdf(shared)
+    try:
+        x_secret = recipient.exchange(x25519.X25519PublicKey.from_public_bytes(slot.ephemeral_public))
+    except ValueError as exc:
+        raise FileFormatError("Invalid X25519 ephemeral public key.") from exc
+    recipient_public = recipient.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return derive_hybrid_symmetric_key(shared, x_secret, slot.ephemeral_public, recipient_public, suite)
+
+
+def candidate_keys(header: EncryptedFileHeader, private_key: bytes, expected_kem_alg: str | None) -> Iterator[bytes]:
+    """Use one payload key for v5. Only ambiguous legacy suites may try two payload keys."""
+    if expected_kem_alg is not None and expected_kem_alg != header.kem_alg:
+        raise AuthenticationFailedError("Private key algorithm does not match the encrypted file.")
+    recipient = None
+    if header.version == cfg.LEGACY_FORMAT_VERSION:
+        _validate_key_material(private_key, header.kem_alg, "private")
+        mlkem_private = private_key
+    else:
+        x_private, mlkem_private = unpack_hybrid_key(private_key, "private")
+        recipient = x25519.X25519PrivateKey.from_private_bytes(x_private)
+
+    matched_length = False
+    unwrapped = None
+    for algorithm in resolve_decryption_kem_algorithms(header.kem_alg):
+        with _require_oqs().KeyEncapsulation(algorithm) as kem:
+            ct_length = len(header.slots[0].kem_ciphertext)
+            if len(mlkem_private) != kem.details["length_secret_key"] or ct_length != kem.details.get(
+                "length_ciphertext", ct_length
+            ):
+                continue
+        matched_length = True
+        for index, slot in enumerate(header.slots):
+            secret = _recipient_secret(slot, algorithm, mlkem_private, recipient, header.kem_alg)
+            if header.version == cfg.MULTI_FORMAT_VERSION:
+                # The bounded list contains no public recipient IDs. Unwrap only
+                # small keys here and always verify the entire AAD and payload next.
+                try:
+                    key = unwrap_key(header, index, secret)
+                except InvalidUnwrap:
+                    continue
+                if unwrapped is not None:
+                    raise AuthenticationFailedError("Encrypted-file authentication failed.")
+                unwrapped = key
+            else:
+                # In-memory legacy readers can stop at the first authenticated candidate.
+                yield secret
+    if not matched_length:
+        raise InvalidKeyFormatError("Private key or KEM ciphertext length does not match the selected suite.")
+    if header.version == cfg.MULTI_FORMAT_VERSION:
+        if unwrapped is None:
+            raise AuthenticationFailedError("Encrypted-file authentication failed.")
+        yield unwrapped
+
+
 def encrypt_file_pro(
     input_data: bytes,
-    public_key_bytes: bytes,
+    public_key_bytes: bytes | tuple[bytes, ...],
     kem_alg: str = cfg.HYBRID_KEM_ALG,
 ) -> Optional[bytes]:
-    """Encrypt data with ML-KEM-768 + X25519 and AES-256-GCM in a v4 container."""
-    logger.info("Starting encryption with suite: %s", kem_alg)
+    """Encrypt once for a single public key (v4) or a tuple of distinct recipients (v5)."""
     if len(input_data) > cfg.MAX_FILE_BYTES:
         logger.error("Input data exceeds maximum supported size.")
         return None
-    if not input_data:
-        logger.warning("Input data for encryption is empty.")
-        # Empty files are valid; the encrypted output still carries header metadata and an auth tag.
-
-    mlkem_shared_secret = None
-    x25519_shared_secret = None
-    aes_key = None
-    output_buffer = io.BytesIO()
-
     try:
-        if kem_alg != cfg.HYBRID_KEM_ALG:
-            raise UnsupportedAlgorithmError("New encryption requires the ML-KEM-768+X25519-v2 suite.")
-
-        x25519_recipient_public_bytes, mlkem_public_key = unpack_hybrid_key(public_key_bytes, "public")
-        x25519_recipient_public = x25519.X25519PublicKey.from_public_bytes(x25519_recipient_public_bytes)
-
-        resolved_kem_alg = resolve_kem_algorithm(cfg.KEM_ALG)
-        oqs_module = _require_oqs()
-        with oqs_module.KeyEncapsulation(resolved_kem_alg) as kem:
-            expected_public_key_len = kem.details.get("length_public_key")
-            if expected_public_key_len and len(mlkem_public_key) != expected_public_key_len:
-                logger.error("Recipient ML-KEM public key length does not match the selected suite.")
-                return None
-
-            ciphertext_kem, mlkem_shared_secret = kem.encap_secret(mlkem_public_key)
-            expected_ciphertext_len = kem.details.get("length_ciphertext")
-            if expected_ciphertext_len and len(ciphertext_kem) != expected_ciphertext_len:
-                logger.error("KEM encapsulation produced an unexpected ciphertext length.")
-                return None
-
-        x25519_ephemeral_private = x25519.X25519PrivateKey.generate()
-        x25519_ephemeral_public = x25519_ephemeral_private.public_key().public_bytes(
-            serialization.Encoding.Raw,
-            serialization.PublicFormat.Raw,
-        )
-        x25519_shared_secret = x25519_ephemeral_private.exchange(x25519_recipient_public)
-        aes_key = derive_hybrid_symmetric_key(
-            mlkem_shared_secret,
-            x25519_shared_secret,
-            x25519_ephemeral_public,
-            x25519_recipient_public_bytes,
-            kem_alg,
-        )
-        mlkem_shared_secret = None
-        x25519_shared_secret = None
-
-        nonce = os.urandom(cfg.AES_NONCE_BYTES)
-
-        suite_bytes = kem_alg.encode("utf-8")
-        if len(suite_bytes) > cfg.MAX_KEM_ALG_NAME_BYTES:
-            logger.error("Hybrid suite name is too long for this file format.")
-            return None
-        output_buffer.write(struct.pack(cfg.HEADER_BASE_FORMAT, cfg.MAGIC_BYTES, cfg.FORMAT_VERSION))
-        output_buffer.write(struct.pack(">H", len(suite_bytes)))
-        output_buffer.write(suite_bytes)
-        output_buffer.write(struct.pack(">I", len(ciphertext_kem)))
-        output_buffer.write(ciphertext_kem)
-        output_buffer.write(x25519_ephemeral_public)
-        output_buffer.write(nonce)
-
-        header_aad = output_buffer.getvalue()
-
-        aesgcm = AESGCM(aes_key)
-        encrypted_data_aes = aesgcm.encrypt(nonce, input_data, header_aad)
-
-        output_buffer.write(encrypted_data_aes)
-
-        encrypted_blob = output_buffer.getvalue()
-        logger.info("Encryption successful. Output size: %s bytes.", len(encrypted_blob))
-        return encrypted_blob
-
-    except CryptoDependencyError as e:
-        logger.error(str(e))
+        header, key = new_encryption_header(public_key_bytes, kem_alg)
+        return header.header_aad + AESGCM(key).encrypt(header.nonce, input_data, header.header_aad)
+    except (CryptoCoreError, ValueError) as exc:
+        logger.error("Encryption failed: %s", exc)
         return None
-    except (ValueError, InvalidKeyFormatError, UnsupportedAlgorithmError) as e:
-        logger.error(str(e))
+    except Exception:
+        # Keep the optional-return API for backend errors without logging key material.
+        logger.error("Encryption backend failed.")
         return None
-    except AttributeError as e:
-        logger.error(f"Installed oqs module is missing expected API: {e}")
-        return None
-    except Exception as e:
-        if oqs is not None and isinstance(e, getattr(oqs, "MechanismNotEnabledError", ())):
-            logger.error("ML-KEM is not enabled during encryption.")
-            return None
-        logger.exception(f"Unexpected error during encryption: {e}")
-        return None
-    finally:
-        # Drop local references. Python bytes are not securely zeroized by reassignment/deletion.
-        del aes_key
-        del mlkem_shared_secret
-        del x25519_shared_secret
-        if "ciphertext_kem" in locals():
-            del ciphertext_kem
-        if "nonce" in locals():
-            del nonce
-        if "header_aad" in locals():
-            del header_aad
-        if "encrypted_data_aes" in locals():
-            del encrypted_data_aes
-        output_buffer.close()
 
 
 def decrypt_file_pro(
@@ -1395,109 +1299,19 @@ def decrypt_file_pro(
     secret_key_bytes: bytes,
     expected_kem_alg: Optional[str] = None,
 ) -> Tuple[Optional[bytes], Optional[str]]:
-    """Decrypt current/legacy hybrid containers and authenticated legacy v3 containers."""
-    logger.info("Starting decryption process.")
-    mlkem_shared_secret = None
-    x25519_shared_secret = None
-    aes_key = None
-    kem_alg_from_file = None
-
+    """Decrypt only after authenticating the complete container, including every recipient slot."""
+    suite = None
     try:
-        parts = _parse_encrypted_file_parts(encrypted_blob)
-        kem_alg_from_file = parts.metadata.kem_alg
-        logger.info("Header validated: Magic=%r, Version=%s", cfg.MAGIC_BYTES, parts.metadata.version)
-        if expected_kem_alg is not None and canonical_kem_algorithm(expected_kem_alg) != canonical_kem_algorithm(
-            kem_alg_from_file
-        ):
-            logger.error("Private key algorithm does not match encrypted file algorithm.")
-            return None, kem_alg_from_file
-
-        _validate_key_material(secret_key_bytes, kem_alg_from_file, "private")
-
-        if parts.metadata.version == cfg.FORMAT_VERSION:
-            x25519_private_bytes, mlkem_private_key = unpack_hybrid_key(secret_key_bytes, "private")
-            x25519_private_key = x25519.X25519PrivateKey.from_private_bytes(x25519_private_bytes)
-            x25519_recipient_public = x25519_private_key.public_key().public_bytes(
-                serialization.Encoding.Raw,
-                serialization.PublicFormat.Raw,
-            )
-            x25519_ephemeral_public = x25519.X25519PublicKey.from_public_bytes(parts.x25519_ephemeral_public)
-            x25519_shared_secret = x25519_private_key.exchange(x25519_ephemeral_public)
-        else:
-            mlkem_private_key = secret_key_bytes
-
-        kem_candidates = resolve_decryption_kem_algorithms(kem_alg_from_file)
-        oqs_module = _require_oqs()
-        found_compatible_lengths = False
-        for resolved_kem_alg in kem_candidates:
-            logger.debug("Performing KEM decapsulation with exact identity %s...", resolved_kem_alg)
-            with oqs_module.KeyEncapsulation(resolved_kem_alg) as kem:
-                if len(mlkem_private_key) != kem.details["length_secret_key"]:
-                    continue
-                expected_ciphertext_len = kem.details.get("length_ciphertext")
-                if expected_ciphertext_len and parts.metadata.kem_ciphertext_bytes != expected_ciphertext_len:
-                    continue
-                found_compatible_lengths = True
-
-            mlkem_shared_secret = _decapsulate_shared_secret(
-                oqs_module,
-                resolved_kem_alg,
-                mlkem_private_key,
-                parts.ciphertext_kem,
-            )
-            logger.debug("KEM decapsulation completed with %s.", resolved_kem_alg)
-
-            if parts.metadata.version == cfg.FORMAT_VERSION:
-                if x25519_shared_secret is None:
-                    raise CryptoCoreError("X25519 key establishment did not produce a shared secret.")
-                aes_key = derive_hybrid_symmetric_key(
-                    mlkem_shared_secret,
-                    x25519_shared_secret,
-                    parts.x25519_ephemeral_public,
-                    x25519_recipient_public,
-                    kem_alg_from_file,
-                )
-            else:
-                aes_key = derive_symmetric_key_hkdf(mlkem_shared_secret)
-            mlkem_shared_secret = None
-
-            logger.debug("Performing AES-GCM decryption...")
-            aesgcm = AESGCM(aes_key)
+        header, payload = _parse_encrypted_file_parts(encrypted_blob)
+        suite = header.kem_alg
+        for key in candidate_keys(header, secret_key_bytes, expected_kem_alg):
             try:
-                decrypted_data = aesgcm.decrypt(parts.nonce, parts.encrypted_data_aes, parts.header_aad)
+                return AESGCM(key).decrypt(header.nonce, payload, header.header_aad), suite
             except InvalidTag:
-                aes_key = None
-                logger.debug("Authentication failed with KEM identity %s.", resolved_kem_alg)
                 continue
-            except Exception as e_aes:
-                logger.exception(f"AES-GCM decryption failed unexpectedly: {e_aes}")
-                return None, kem_alg_from_file
-
-            logger.info("AES-GCM decryption and authentication successful.")
-            return decrypted_data, kem_alg_from_file
-
-        if not found_compatible_lengths:
-            logger.error("Provided key or KEM ciphertext length does not match the encrypted-file suite.")
-        else:
-            logger.error("AES-GCM decryption failed: Authentication tag mismatch.")
-        return None, kem_alg_from_file
-
-    except (FileFormatError, InvalidKeyFormatError, UnsupportedAlgorithmError, SizeLimitError, ValueError) as e_val:
-        logger.error(f"Invalid or truncated file header: {e_val}")
-        return None, kem_alg_from_file
-    except CryptoDependencyError as e:
-        logger.error(str(e))
-        return None, kem_alg_from_file
-    except Exception as e:
-        if oqs is not None and isinstance(e, getattr(oqs, "MechanismNotEnabledError", ())):
-            logger.error(f"KEM algorithm '{kem_alg_from_file}' from file is not enabled.")
-            return None, kem_alg_from_file
-        logger.exception(f"Unexpected error during decryption: {e}")
-        return None, kem_alg_from_file
-    finally:
-        # Drop local references. Python bytes are not securely zeroized by reassignment/deletion.
-        del aes_key
-        del mlkem_shared_secret
-        del x25519_shared_secret
-        if "parts" in locals():
-            del parts
+        logger.error("Encrypted-file authentication failed.")
+    except (CryptoCoreError, ValueError) as exc:
+        logger.error("Decryption failed: %s", exc)
+    except Exception:
+        logger.error("Decryption backend failed.")
+    return None, suite

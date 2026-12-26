@@ -12,23 +12,25 @@ The application uses post-quantum/traditional hybrid key establishment followed 
    - Designed to resist attacks from both classical and quantum computers
 
 2. **Traditional Key-Establishment Component**: X25519
-   - A fresh ephemeral X25519 key is generated for every encrypted file
+   - A fresh ephemeral X25519 key is generated for each recipient of each encrypted file
    - The recipient's X25519 public key is stored alongside the ML-KEM public key
    - The ephemeral public key is authenticated as part of the encrypted-file header
 
 3. **Hybrid Combiner**: SHA3-256
    - Uses an application-specific construction inspired by the component-binding pattern in RFC 9980
    - Binds both shared secrets, both X25519 public values, and the hybrid suite identifier
-   - Produces the 256-bit AES key only when both component exchanges are present
+   - Produces a 256-bit secret used directly as the v4 payload key or as input to v5 wrapping-key derivation
 
 4. **Data Encryption Mechanism (DEM)**: AES-256-GCM
    - Authenticated encryption with associated data (AEAD)
    - Provides confidentiality, integrity, and authenticity
    - 256-bit key length provides sufficient security margin
-   - Encrypted-file format version 4 authenticates the complete hybrid header as associated data
+   - Authenticates the complete file header as associated data, including every v5 recipient slot
 
-5. **Legacy Key Derivation Function**: HKDF-SHA256
-   - Used only when decrypting authenticated single-KEM format-v3 containers
+5. **Key derivation and wrapping**
+   - Each v5 recipient gets a separate hybrid encapsulation. HKDF-SHA256 binds its wrapping key to the nonce, format, suite, recipient count, slot position and encapsulation
+   - AES Key Wrap protects the same random 256-bit file key for each recipient. The payload is encrypted once. See the [v5 byte layout](API.md#encrypted-file-formats)
+   - Legacy single-KEM v3 decryption also uses HKDF-SHA256 with its original parameters
 
 6. **Password-based Key Derivation**: scrypt
    - Used for deriving keys from passwords for private key protection
@@ -70,10 +72,9 @@ The application is designed to protect against the following threats:
 ## Current Mitigations
 
 - Native `liboqs` is loaded lazily and missing backend support is treated as an unavailable dependency, not a process exit during import.
-- Encrypted-file headers include magic bytes, version, suite name length, ML-KEM ciphertext length, X25519 ephemeral public key, and nonce validation.
-- New encryption emits only format version 4 with the unambiguous `ML-KEM-768+X25519-v2` suite and requires exact ML-KEM-768 support.
-- Authenticated format version 3 is accepted only for decryption; older unauthenticated formats remain rejected.
-- Format versions 3 and 4 use the complete header as AES-GCM associated data, so header tampering fails authentication.
+- New files require exact ML-KEM-768 support and the `ML-KEM-768+X25519-v2` suite. One recipient uses v4. Two to sixteen distinct recipients use v5. Authenticated v3 remains decrypt-only and older formats are rejected.
+- The parser bounds header fields and rejects invalid v5 counts, truncated slots and repeated slot bytes. A v5 reader requires exactly one successful key unwrap and a valid AES-GCM tag covering the full header and payload.
+- For multiple recipients, the API requires one matching fingerprint per public key in order and limits all PEM uploads together to 128 KiB. The browser supplies inspected fingerprints for any blank comparison fields. Verify each value independently before sharing.
 - New encrypted private-key PEM parsing requires `PQC-Key-Format: 3`; authenticated v2 ML-KEM keys remain decrypt-only for migration.
 - PEM private-key encryption authenticates the private-key format version, suite, KDF parameters, salt, and nonce as AES-GCM associated data.
 - PEM parsing uses strict base64 decoding and validates encrypted private-key salt, nonce, scrypt KDF metadata, maximum PEM size, and maximum raw key payload size.
@@ -162,6 +163,11 @@ The application has the following security limitations:
 5. **Fingerprint Trust**
    - A matching fingerprint identifies the same validated algorithm label and canonical public-key bytes; it is not a certificate, signature, trust chain, proof of identity, or proof of private-key control
    - Fingerprints do not prevent an attacker from substituting both a public key and its displayed fingerprint on the same compromised channel
+
+6. **Shared access**
+   - Each listed recipient can read and redistribute the entire file. Compromise of any one recipient's private key and password puts that file at risk. There is no quorum or sender signature
+   - To change the group, encrypt a new copy for the intended keys. Previously distributed copies remain readable by their original recipients
+   - The v5 header reveals the recipient count and payload size. It omits recipient names and fingerprints, but provides no anonymity guarantee. CLI results and verification reports can identify keys
 
 ## Reporting Security Issues
 

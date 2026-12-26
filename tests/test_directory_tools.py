@@ -35,18 +35,26 @@ def workspace(monkeypatch, tmp_path):
         lambda *_args: (tmp_path / "private.pem", b"private material", cfg.HYBRID_KEM_ALG),
     )
 
-    def encrypt(source, sink, _key, kem, **kwargs):
+    def encrypt(source, sink, key, kem, **kwargs):
         data = source.read()
         assert len(data) <= kwargs["max_file_bytes"]
-        sink.write(b"test-container:" + data)
-        return SimpleNamespace(kem_alg=kem, total_bytes=len(data) + 15)
+        multi = isinstance(key, tuple)
+        prefix = b"test-container:" if not multi else b"two-recipients:"
+        sink.write(prefix + data)
+        return SimpleNamespace(
+            kem_alg=kem,
+            total_bytes=len(data) + len(prefix),
+            version=5 if multi else 4,
+            recipient_count=len(key) if multi else 1,
+        )
 
     def decrypt(source, sink, _key, **_kwargs):
         data = source.read()
-        if not data.startswith(b"test-container:"):
+        if not data.startswith((b"test-container:", b"two-recipients:")):
             raise core.AuthenticationFailedError("private authentication diagnostic")
         sink.write(data[15:])
-        return SimpleNamespace(kem_alg=cfg.HYBRID_KEM_ALG)
+        multi = data.startswith(b"two-recipients:")
+        return SimpleNamespace(kem_alg=cfg.HYBRID_KEM_ALG, version=5 if multi else 4, recipient_count=2 if multi else 1)
 
     monkeypatch.setattr(tools.streaming, "encrypt_stream", encrypt)
     monkeypatch.setattr(tools.streaming, "decrypt_stream", decrypt)
@@ -101,6 +109,43 @@ def test_directory_recipient_check_precedes_archive_access(workspace, monkeypatc
     code, result = run(capsys, backup("--expected-recipient-fingerprint", expected))
     assert code == tools.EXIT_INVALID_INPUT
     assert result["error_code"] in {"invalid_recipient_fingerprint", "recipient_fingerprint_mismatch"}
+    assert not (root / "backup.pqc").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Initial safe directory support is macOS/Linux")
+def test_directory_cli_multi_recipient_backup_and_restore(workspace, capsys):
+    root, fingerprint = workspace
+    second_key = bytes(range(cfg.X25519_KEY_BYTES)) + bytes(cfg.MLKEM768_PUBLIC_KEY_BYTES)
+    pem = core.save_key_pem(second_key, cfg.HYBRID_KEM_ALG, "public")
+    assert pem
+    (root / "recovery.pem").write_text(pem)
+    recovery_fingerprint = core.get_public_key_fingerprint(second_key, cfg.HYBRID_KEM_ALG)
+    args = backup(
+        "--public-key",
+        "recovery.pem",
+        "--expected-recipient-fingerprint",
+        fingerprint,
+        "--expected-recipient-fingerprint",
+        recovery_fingerprint,
+    )
+    code, packed = run(capsys, args)
+    assert code == tools.EXIT_SUCCESS
+    assert packed["public_keys"] == ["public.pem", "recovery.pem"]
+    assert packed["public_key_fingerprints"] == [fingerprint, recovery_fingerprint]
+    code, unpacked = run(capsys, restore())
+    assert code == tools.EXIT_SUCCESS
+    assert packed["format_version"] == unpacked["format_version"] == 5
+    assert packed["recipient_count"] == unpacked["recipient_count"] == 2
+    assert (root / "restored" / "message.txt").read_bytes() == b"sensitive file content"
+
+
+def test_duplicate_backup_recipient_is_rejected_before_archive_access(workspace, monkeypatch, capsys):
+    root, _ = workspace
+    (root / "duplicate.pem").write_bytes((root / "public.pem").read_bytes())
+    monkeypatch.setattr(tools.archives, "pack_directory", lambda *_a, **_kw: pytest.fail("must check recipient first"))
+    code, result = run(capsys, backup("--public-key", "duplicate.pem"))
+    assert code == tools.EXIT_INVALID_INPUT
+    assert result["error_code"] == "duplicate_recipient"
     assert not (root / "backup.pqc").exists()
 
 

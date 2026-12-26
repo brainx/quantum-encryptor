@@ -2,7 +2,6 @@
 import argparse
 import contextlib
 import io
-import json
 import os
 import secrets
 import stat
@@ -11,22 +10,28 @@ import tempfile
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Iterator, NoReturn, Optional, Sequence, TypeVar
+from typing import Any, BinaryIO, Callable, Iterator, Optional, Sequence, TypeVar
 
 from crypto_config import cfg
 import crypto_core as core
 import crypto_stream as streaming
 import crypto_archive as archives
+import pqc_agent_cli as cli
+from pqc_agent_cli import (
+    EXIT_UNEXPECTED,
+    EXIT_INVALID_INPUT,
+    EXIT_BACKEND_UNAVAILABLE,
+    EXIT_CRYPTO_FAILURE,
+    EXIT_PATH_VIOLATION,
+    AgentArgumentParser,
+    AgentCommandError,
+    agent_error_from_core as _agent_error_from_core,
+    failure as _failure,
+    success as _success,
+)
 
-EXIT_SUCCESS = 0
-EXIT_UNEXPECTED = 1
-EXIT_INVALID_INPUT = 2
-EXIT_BACKEND_UNAVAILABLE = 3
-EXIT_CRYPTO_FAILURE = 4
-EXIT_PATH_VIOLATION = 5
-
-# Environment variable name, not a password value.
-DEFAULT_PASSWORD_ENV = "PQC_PRIVATE_KEY_PASSWORD"  # nosec B105
+DEFAULT_PASSWORD_ENV = cli.DEFAULT_PASSWORD_ENV
+EXIT_SUCCESS = cli.EXIT_SUCCESS
 MAX_KEY_PASSWORD_BYTES = 4096
 StreamResult = TypeVar("StreamResult")
 _STREAM_ERRORS = (
@@ -46,52 +51,11 @@ _KEY_MAINTENANCE_ERRORS = (
 )
 
 
-@dataclass
-class AgentCommandError(Exception):
-    error_code: str
-    message: str
-    exit_code: int
-    operation: str = "parse"
-
-
-class AgentArgumentParser(argparse.ArgumentParser):
-    """argparse parser that reports failures through the agent JSON contract."""
-
-    def error(self, message: str) -> NoReturn:
-        raise AgentCommandError("invalid_args", message, EXIT_INVALID_INPUT)
-
-
 @contextlib.contextmanager
 def _suppress_library_output():
     """Keep stdout JSON-only even when native wrappers log during import/use."""
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         yield
-
-
-def _json_result(payload: dict[str, Any]) -> None:
-    print(json.dumps(payload, sort_keys=True))
-
-
-def _success(operation: str, **fields: Any) -> int:
-    payload: dict[str, Any] = {
-        "ok": True,
-        "operation": operation,
-        "format_version": cfg.FORMAT_VERSION,
-    }
-    payload.update(fields)
-    _json_result(payload)
-    return EXIT_SUCCESS
-
-
-def _failure(operation: str, error_code: str, message: str) -> None:
-    _json_result(
-        {
-            "ok": False,
-            "operation": operation,
-            "error_code": error_code,
-            "message": message,
-        }
-    )
 
 
 def _workspace_root() -> Path:
@@ -572,84 +536,6 @@ def _key_password_from_env(env_name: str, operation: str) -> str:
     return password
 
 
-def _agent_error_from_core(operation: str, exc: Exception) -> AgentCommandError:
-    if isinstance(exc, streaming.OperationCancelled):
-        return AgentCommandError("cancelled", "Operation cancelled.", EXIT_CRYPTO_FAILURE, operation)
-    if isinstance(exc, core.InvalidRecipientFingerprintError):
-        return AgentCommandError(
-            "invalid_recipient_fingerprint",
-            "Expected recipient fingerprint must be a complete QE1-SHA3-256 fingerprint.",
-            EXIT_INVALID_INPUT,
-            operation,
-        )
-    if isinstance(exc, core.RecipientFingerprintMismatchError):
-        return AgentCommandError(
-            "recipient_fingerprint_mismatch",
-            "The public key does not match the expected recipient fingerprint. Encryption was not started.",
-            EXIT_INVALID_INPUT,
-            operation,
-        )
-    if isinstance(exc, core.AuthenticationFailedError):
-        if operation in {"recover-public-key", "change-key-password"}:
-            return AgentCommandError(
-                "private_key_load_failed",
-                "Could not unlock the private key. Check the password and key file.",
-                EXIT_CRYPTO_FAILURE,
-                operation,
-            )
-        return AgentCommandError(
-            "verification_failed" if operation == "verify-file" else "decryption_failed",
-            "Authentication failed. Check private key, password, and ciphertext integrity.",
-            EXIT_CRYPTO_FAILURE,
-            operation,
-        )
-    if isinstance(exc, core.PasswordRequiredError):
-        return AgentCommandError(
-            "password_required", "Private-key password is required.", EXIT_CRYPTO_FAILURE, operation
-        )
-    if isinstance(exc, core.WeakPasswordError):
-        return AgentCommandError(
-            "weak_password",
-            str(exc),
-            EXIT_CRYPTO_FAILURE,
-            operation,
-        )
-    if isinstance(exc, core.UnencryptedPrivateKeyError):
-        return AgentCommandError(
-            "unencrypted_private_key",
-            "Unencrypted private keys are rejected.",
-            EXIT_CRYPTO_FAILURE,
-            operation,
-        )
-    if isinstance(exc, core.UnsupportedKDFError):
-        return AgentCommandError(
-            "unsupported_kdf",
-            "Private key uses missing, malformed, or unsupported KDF metadata.",
-            EXIT_INVALID_INPUT,
-            operation,
-        )
-    if isinstance(exc, core.InvalidKeyFormatError):
-        return AgentCommandError(
-            "invalid_key", "Key file is not a supported PQC PEM key.", EXIT_INVALID_INPUT, operation
-        )
-    if isinstance(exc, core.UnsupportedAlgorithmError):
-        return AgentCommandError("unsupported_algorithm", str(exc), EXIT_INVALID_INPUT, operation)
-    if isinstance(exc, core.SizeLimitError):
-        return AgentCommandError(
-            "file_too_large", "Input file exceeds the configured size limit.", EXIT_INVALID_INPUT, operation
-        )
-    if isinstance(exc, core.FileFormatError):
-        return AgentCommandError(
-            "invalid_file_format",
-            "Input file is not a supported authenticated encrypted container.",
-            EXIT_INVALID_INPUT,
-            operation,
-        )
-    if isinstance(exc, core.CryptoDependencyError):
-        return AgentCommandError("backend_unavailable", str(exc), EXIT_BACKEND_UNAVAILABLE, operation)
-    return AgentCommandError("crypto_error", "Cryptographic operation failed.", EXIT_CRYPTO_FAILURE, operation)
-
-
 def _resolve_backend(operation: str, kem_alg: str = cfg.KEM_ALG) -> str:
     try:
         with _suppress_library_output():
@@ -673,36 +559,28 @@ def _resolve_decryption_backends(operation: str, suite: str) -> tuple[str, ...]:
 
 def handle_health(_args: argparse.Namespace, workspace: Path) -> int:
     operation = "health"
+    fields: dict[str, Any] = {
+        "kem": cfg.HYBRID_KEM_ALG,
+        "workspace": workspace.name,
+        "max_stream_file_bytes": cfg.MAX_STREAM_FILE_BYTES,
+        "stream_chunk_bytes": cfg.STREAM_CHUNK_BYTES,
+        "max_recipients": cfg.MAX_RECIPIENTS,
+        "multi_recipient_format_version": cfg.MULTI_FORMAT_VERSION,
+    }
     try:
         kem_component = _resolve_backend(operation)
+    except AgentCommandError as exc:
+        if exc.error_code != "backend_unavailable":
+            raise
         return _success(
             operation,
-            backend_available=True,
-            kem=cfg.HYBRID_KEM_ALG,
-            kem_component=kem_component,
-            workspace=workspace.name,
-            max_stream_file_bytes=cfg.MAX_STREAM_FILE_BYTES,
-            stream_chunk_bytes=cfg.STREAM_CHUNK_BYTES,
+            backend_available=False,
+            kem_component=cfg.KEM_ALG,
+            backend_error_code=exc.error_code,
+            message=exc.message,
+            **fields,
         )
-    except AgentCommandError as exc:
-        if exc.error_code == "backend_unavailable":
-            _json_result(
-                {
-                    "ok": True,
-                    "operation": operation,
-                    "format_version": cfg.FORMAT_VERSION,
-                    "backend_available": False,
-                    "kem": cfg.HYBRID_KEM_ALG,
-                    "kem_component": cfg.KEM_ALG,
-                    "backend_error_code": exc.error_code,
-                    "message": exc.message,
-                    "workspace": workspace.name,
-                    "max_stream_file_bytes": cfg.MAX_STREAM_FILE_BYTES,
-                    "stream_chunk_bytes": cfg.STREAM_CHUNK_BYTES,
-                }
-            )
-            return EXIT_SUCCESS
-        raise
+    return _success(operation, backend_available=True, kem_component=kem_component, **fields)
 
 
 def handle_inspect_key(args: argparse.Namespace, workspace: Path) -> int:
@@ -912,27 +790,53 @@ def handle_change_key_password(args: argparse.Namespace, workspace: Path) -> int
     )
 
 
-def handle_encrypt(args: argparse.Namespace, workspace: Path) -> int:
-    operation = "encrypt"
-    with _open_workspace_stream(args.input, workspace, args.max_file_bytes) as (input_path, source):
-        public_key_path, public_key_pem = _read_workspace_text(args.public_key, workspace)
-        output_path = _resolve_output_path(args.output, workspace, args.overwrite)
-        _require_separate_key_output(output_path, public_key_path, operation)
-        public_key, kem_alg, key_type = core.load_key_pem(public_key_pem)
-        if not public_key or not kem_alg or key_type != "public":
+@dataclass(frozen=True)
+class _Recipient:
+    path: Path
+    key: bytes
+    fingerprint: str
+
+
+def _load_recipients(
+    args: argparse.Namespace, workspace: Path, output_path: Path, operation: str
+) -> tuple[_Recipient, ...]:
+    paths = args.public_key
+    expected = args.expected_recipient_fingerprint
+    if not 1 <= len(paths) <= cfg.MAX_RECIPIENTS:
+        raise AgentCommandError(
+            "invalid_recipient_count",
+            f"Provide between 1 and {cfg.MAX_RECIPIENTS} public keys.",
+            EXIT_INVALID_INPUT,
+            operation,
+        )
+    if expected is not None and len(expected) != len(paths):
+        raise AgentCommandError(
+            "invalid_recipient_fingerprint",
+            "Provide one expected fingerprint per public key in the same order, or omit all fingerprints.",
+            EXIT_INVALID_INPUT,
+            operation,
+        )
+
+    recipients: list[_Recipient] = []
+    for index, name in enumerate(paths):
+        path, pem = _read_workspace_text(name, workspace)
+        _require_separate_key_output(output_path, path, operation)
+        with _suppress_library_output():
+            public_key, kem, key_type = core.load_key_pem(pem)
+        if not public_key or not kem or key_type != "public":
             raise AgentCommandError(
                 "invalid_key", "Public key file is invalid or has the wrong key type.", EXIT_INVALID_INPUT, operation
             )
-        if kem_alg != cfg.HYBRID_KEM_ALG:
+        if kem != cfg.HYBRID_KEM_ALG:
             raise AgentCommandError(
-                "legacy_public_key",
+                "legacy_public_key" if operation == "encrypt" else "invalid_key",
                 "Generate a new ML-KEM-768+X25519-v2 public key for encryption.",
                 EXIT_INVALID_INPUT,
                 operation,
             )
         try:
-            public_key_fingerprint = core.verify_recipient_fingerprint(
-                public_key, kem_alg, args.expected_recipient_fingerprint
+            fingerprint = core.verify_recipient_fingerprint(
+                public_key, kem, expected[index] if expected is not None else None
             )
         except (
             core.InvalidRecipientFingerprintError,
@@ -941,34 +845,76 @@ def handle_encrypt(args: argparse.Namespace, workspace: Path) -> int:
             core.UnsupportedAlgorithmError,
         ) as exc:
             raise _agent_error_from_core(operation, exc) from exc
+        if any(recipient.fingerprint == fingerprint for recipient in recipients):
+            raise AgentCommandError(
+                "duplicate_recipient", "Each recipient must have a distinct public key.", EXIT_INVALID_INPUT, operation
+            )
+        recipients.append(_Recipient(path, public_key, fingerprint))
+    return tuple(recipients)
+
+
+def _encrypt_to_workspace(
+    args: argparse.Namespace,
+    workspace: Path,
+    source: BinaryIO,
+    recipients: tuple[_Recipient, ...],
+    operation: str,
+    *,
+    excluded_directory: Path | None = None,
+) -> tuple[Path, core.EncryptedFileMetadata]:
+    keys = tuple(recipient.key for recipient in recipients)
+
+    def encrypt(sink: BinaryIO) -> core.EncryptedFileMetadata:
+        metadata = streaming.encrypt_stream(
+            source, sink, keys[0] if len(keys) == 1 else keys, cfg.HYBRID_KEM_ALG, max_file_bytes=args.max_file_bytes
+        )
+        if len(keys) > 1 and (metadata.version != cfg.MULTI_FORMAT_VERSION or metadata.recipient_count != len(keys)):
+            raise core.CryptoCoreError("The encrypted output does not cover the requested recipients.")
+        return metadata
+
+    try:
+        with _suppress_library_output():
+            return _write_workspace_stream(
+                args.output,
+                workspace,
+                encrypt,
+                args.overwrite,
+                operation,
+                protected_keys=tuple(recipient.path for recipient in recipients),
+                excluded_directory=excluded_directory,
+            )
+    except _STREAM_ERRORS as exc:
+        raise _agent_error_from_core(operation, exc) from exc
+
+
+def _recipient_fields(recipients: tuple[_Recipient, ...], workspace: Path) -> dict[str, Any]:
+    paths = [_relative_to_workspace(recipient.path, workspace) for recipient in recipients]
+    if len(recipients) == 1:
+        return {"public_key": paths[0], "public_key_fingerprint": recipients[0].fingerprint}
+    return {"public_keys": paths, "public_key_fingerprints": [recipient.fingerprint for recipient in recipients]}
+
+
+def _multi_fields(metadata: core.EncryptedFileMetadata) -> dict[str, int]:
+    if metadata.version == cfg.MULTI_FORMAT_VERSION:
+        return {"format_version": metadata.version, "recipient_count": metadata.recipient_count}
+    return {}
+
+
+def handle_encrypt(args: argparse.Namespace, workspace: Path) -> int:
+    operation = "encrypt"
+    with _open_workspace_stream(args.input, workspace, args.max_file_bytes) as (input_path, source):
+        output_path = _resolve_output_path(args.output, workspace, args.overwrite)
+        recipients = _load_recipients(args, workspace, output_path, operation)
         _resolve_backend(operation)
-
-        def write_encrypted(sink: BinaryIO, key: bytes = public_key) -> core.EncryptedFileMetadata:
-            return streaming.encrypt_stream(source, sink, key, cfg.HYBRID_KEM_ALG, max_file_bytes=args.max_file_bytes)
-
-        try:
-            with _suppress_library_output():
-                output_path, metadata = _write_workspace_stream(
-                    args.output,
-                    workspace,
-                    write_encrypted,
-                    args.overwrite,
-                    operation,
-                    protected_keys=(public_key_path,),
-                )
-        except _STREAM_ERRORS as exc:
-            raise _agent_error_from_core(operation, exc) from exc
-        finally:
-            del write_encrypted
-            del public_key
+        output_path, metadata = _encrypt_to_workspace(args, workspace, source, recipients, operation)
     return _success(
         operation,
         kem=metadata.kem_alg,
         input=_relative_to_workspace(input_path, workspace),
-        public_key=_relative_to_workspace(public_key_path, workspace),
-        public_key_fingerprint=public_key_fingerprint,
         output=_relative_to_workspace(output_path, workspace),
         bytes_written=metadata.total_bytes,
+        **_recipient_fields(recipients, workspace),
+        **_multi_fields(metadata),
     )
 
 
@@ -992,6 +938,7 @@ def handle_inspect_file(args: argparse.Namespace, workspace: Path) -> int:
         x25519_ciphertext_bytes=metadata.x25519_ciphertext_bytes,
         encrypted_payload_bytes=metadata.encrypted_payload_bytes,
         total_bytes=metadata.total_bytes,
+        **_multi_fields(metadata),
     )
 
 
@@ -1055,48 +1002,29 @@ def handle_backup_directory(args: argparse.Namespace, workspace: Path) -> int:
         raise AgentCommandError(
             "invalid_path", "Backup output must be outside the source directory.", EXIT_INVALID_INPUT, operation
         )
-    public_path, public_pem = _read_workspace_text(args.public_key, workspace)
-    _require_separate_key_output(output_path, public_path, operation)
-    public_key, kem, key_type = core.load_key_pem(public_pem)
-    if public_key is None or kem != cfg.HYBRID_KEM_ALG or key_type != "public":
-        raise AgentCommandError(
-            "invalid_key", "A current hybrid public key is required.", EXIT_INVALID_INPUT, operation
-        )
+    recipients = _load_recipients(args, workspace, output_path, operation)
+    _resolve_backend(operation)
     try:
-        fingerprint = core.verify_recipient_fingerprint(public_key, kem, args.expected_recipient_fingerprint)
-        _resolve_backend(operation)
         with _suppress_library_output(), tempfile.TemporaryFile(mode="w+b") as archive:
             summary = archives.pack_directory(input_path, archive, max_archive_bytes=args.max_file_bytes)
             archive.seek(0)
-
-            def encrypt(sink: BinaryIO) -> core.EncryptedFileMetadata:
-                return streaming.encrypt_stream(archive, sink, public_key, kem, max_file_bytes=args.max_file_bytes)
-
-            output_path, metadata = _write_workspace_stream(
-                args.output,
-                workspace,
-                encrypt,
-                args.overwrite,
-                operation,
-                protected_keys=(public_path,),
-                excluded_directory=input_path,
+            output_path, metadata = _encrypt_to_workspace(
+                args, workspace, archive, recipients, operation, excluded_directory=input_path
             )
     except (archives.ArchiveError, OSError) as exc:
         raise _archive_error(operation, exc) from exc
-    except _STREAM_ERRORS + (core.InvalidRecipientFingerprintError, core.RecipientFingerprintMismatchError) as exc:
-        raise _agent_error_from_core(operation, exc) from exc
     return _success(
         operation,
         input=_relative_to_workspace(input_path, workspace),
         output=_relative_to_workspace(output_path, workspace),
-        public_key=_relative_to_workspace(public_path, workspace),
         kem=metadata.kem_alg,
-        public_key_fingerprint=fingerprint,
         archive_format="zip-stored",
         files=summary.files,
         directories=summary.directories,
         source_bytes=summary.bytes,
         bytes_written=metadata.total_bytes,
+        **_recipient_fields(recipients, workspace),
+        **_multi_fields(metadata),
     )
 
 
@@ -1136,6 +1064,7 @@ def handle_restore_directory(args: argparse.Namespace, workspace: Path) -> int:
         files=summary.files,
         directories=summary.directories,
         restored_bytes=summary.bytes,
+        **_multi_fields(metadata),
     )
 
 
@@ -1213,6 +1142,7 @@ def handle_decrypt(args: argparse.Namespace, workspace: Path) -> int:
         private_key=_relative_to_workspace(private_key_path, workspace),
         output=_relative_to_workspace(output_path, workspace),
         bytes_written=metadata.encrypted_payload_bytes - cfg.AES_TAG_BYTES,
+        **_multi_fields(metadata),
     )
 
 
@@ -1249,132 +1179,26 @@ def handle_verify_file(args: argparse.Namespace, workspace: Path) -> int:
         input=_relative_to_workspace(encrypted_path, workspace),
         private_key=_relative_to_workspace(private_key_path, workspace),
         bytes_verified=metadata.encrypted_payload_bytes - cfg.AES_TAG_BYTES,
+        **_multi_fields(metadata),
     )
 
 
-def _stream_size_limit(value: str) -> int:
-    try:
-        limit = int(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("must be an integer number of bytes") from exc
-    if not 1 <= limit <= cfg.MAX_STREAM_FILE_BYTES:
-        raise argparse.ArgumentTypeError(f"must be between 1 and {cfg.MAX_STREAM_FILE_BYTES} bytes")
-    return limit
-
-
-def _add_stream_limit_argument(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--max-file-bytes",
-        type=_stream_size_limit,
-        default=cfg.MAX_STREAM_FILE_BYTES,
-        help="Maximum plaintext size in bytes (may lower the streaming limit).",
+def build_parser() -> AgentArgumentParser:
+    return cli.build_parser(
+        {
+            "health": handle_health,
+            "generate-keys": handle_generate_keys,
+            "encrypt": handle_encrypt,
+            "backup-directory": handle_backup_directory,
+            "restore-directory": handle_restore_directory,
+            "inspect-file": handle_inspect_file,
+            "decrypt": handle_decrypt,
+            "verify-file": handle_verify_file,
+            "inspect-key": handle_inspect_key,
+            "recover-public-key": handle_recover_public_key,
+            "change-key-password": handle_change_key_password,
+        }
     )
-
-
-def _add_password_env_argument(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--password-env",
-        default=DEFAULT_PASSWORD_ENV,
-        help="Environment variable containing the private-key password.",
-    )
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = AgentArgumentParser(
-        prog="quantum-encryptor-agent",
-        description="Local JSON CLI for agentic Quantum Encryptor workflows.",
-    )
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
-    health = subparsers.add_parser("health", help="Report backend readiness.")
-    health.add_argument("--json", action="store_true", help="Accepted for explicit agent JSON mode.")
-    health.set_defaults(handler=handle_health)
-
-    generate = subparsers.add_parser("generate-keys", help="Generate a PQC key pair.")
-    generate.add_argument("--public-out", required=True)
-    generate.add_argument("--private-out", required=True)
-    _add_password_env_argument(generate)
-    generate.add_argument("--overwrite", action="store_true")
-    generate.set_defaults(handler=handle_generate_keys)
-
-    encrypt = subparsers.add_parser("encrypt", help="Encrypt a workspace file.")
-    encrypt.add_argument("--input", required=True)
-    encrypt.add_argument("--public-key", required=True)
-    encrypt.add_argument(
-        "--expected-recipient-fingerprint",
-        default=None,
-        help="Require the public key to match this complete fingerprint from a separately trusted source.",
-    )
-    encrypt.add_argument("--output", required=True)
-    encrypt.add_argument("--overwrite", action="store_true")
-    _add_stream_limit_argument(encrypt)
-    encrypt.set_defaults(handler=handle_encrypt)
-
-    backup = subparsers.add_parser("backup-directory", help="Encrypt a directory tree as one authenticated backup.")
-    backup.add_argument("--input", required=True, help="Directory of regular files and subdirectories.")
-    backup.add_argument("--public-key", required=True)
-    backup.add_argument("--output", required=True, help="Encrypted backup path outside the source directory.")
-    backup.add_argument("--expected-recipient-fingerprint", default=None)
-    backup.add_argument("--overwrite", action="store_true")
-    _add_stream_limit_argument(backup)
-    backup.set_defaults(handler=handle_backup_directory)
-
-    restore = subparsers.add_parser("restore-directory", help="Authenticate and restore a backup to a new directory.")
-    restore.add_argument("--input", required=True)
-    restore.add_argument("--private-key", required=True)
-    restore.add_argument("--output", required=True, help="New directory; existing destinations are never replaced.")
-    _add_password_env_argument(restore)
-    _add_stream_limit_argument(restore)
-    restore.set_defaults(handler=handle_restore_directory)
-
-    inspect_file = subparsers.add_parser("inspect-file", help="Inspect an encrypted workspace file.")
-    inspect_file.add_argument("--input", required=True)
-    _add_stream_limit_argument(inspect_file)
-    inspect_file.set_defaults(handler=handle_inspect_file)
-
-    decrypt = subparsers.add_parser("decrypt", help="Decrypt a workspace file.")
-    decrypt.add_argument("--input", required=True)
-    decrypt.add_argument("--private-key", required=True)
-    decrypt.add_argument("--output", required=True)
-    _add_password_env_argument(decrypt)
-    decrypt.add_argument("--overwrite", action="store_true")
-    _add_stream_limit_argument(decrypt)
-    decrypt.set_defaults(handler=handle_decrypt)
-
-    verify_file = subparsers.add_parser("verify-file", help="Authenticate an encrypted workspace file without output.")
-    verify_file.add_argument("--input", required=True)
-    verify_file.add_argument("--private-key", required=True)
-    _add_password_env_argument(verify_file)
-    _add_stream_limit_argument(verify_file)
-    verify_file.set_defaults(handler=handle_verify_file)
-
-    inspect_key = subparsers.add_parser("inspect-key", help="Inspect a PQC PEM key.")
-    inspect_key.add_argument("--key", required=True)
-    inspect_key.add_argument(
-        "--password-env",
-        help="Optional environment variable used to unlock a private key and derive its public fingerprint.",
-    )
-    inspect_key.set_defaults(handler=handle_inspect_key)
-
-    recover = subparsers.add_parser("recover-public-key", help="Recover a public key from its encrypted private key.")
-    recover.add_argument("--private-key", required=True)
-    recover.add_argument("--output", required=True, help="Separate output path for the recovered public key.")
-    recover.add_argument("--compare-public-key", help="Optionally report whether this public key matches.")
-    _add_password_env_argument(recover)
-    recover.add_argument("--overwrite", action="store_true")
-    recover.set_defaults(handler=handle_recover_public_key)
-
-    change_password = subparsers.add_parser("change-key-password", help="Re-encrypt a private key with a new password.")
-    change_password.add_argument("--private-key", required=True)
-    change_password.add_argument("--output", required=True, help="Separate output path for the updated private key.")
-    _add_password_env_argument(change_password)
-    change_password.add_argument(
-        "--new-password-env", required=True, help="Environment variable containing the new password."
-    )
-    change_password.add_argument("--overwrite", action="store_true")
-    change_password.set_defaults(handler=handle_change_key_password)
-
-    return parser
 
 
 def run(argv: Optional[Sequence[str]] = None) -> int:

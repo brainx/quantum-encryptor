@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   encryptFile,
   type DownloadResult,
@@ -10,14 +10,13 @@ import { isAbortError, safeOperationError } from "../../api/errors";
 import { ActionButton } from "../../components/ActionButton";
 import { FilePicker } from "../../components/FilePicker";
 import { Notice } from "../../components/Notice";
-import { RecipientFingerprintField } from "../../components/RecipientFingerprintField";
+import { RecipientFields } from "../../components/RecipientFields";
 import { TechnicalDetails } from "../../components/TechnicalDetails";
 import { WorkflowLayout } from "../../components/WorkflowLayout";
-import { useKeyInspection } from "../../hooks/useKeyInspection";
+import { useRecipients } from "../../hooks/useRecipients";
 import { downloadBlob } from "../../lib/download";
 import { suggestedEncryptedName } from "../../lib/filenames";
 import { formatBytes } from "../../lib/format";
-import { isPublicKeyFingerprint, recipientFingerprintError } from "../../lib/recipientFingerprint";
 import { deriveWorkflowPhase } from "../../lib/workflow";
 
 export type EncryptWorkflowProps = {
@@ -38,8 +37,6 @@ export function EncryptWorkflow({
   save = downloadBlob
 }: EncryptWorkflowProps) {
   const [file, setFile] = useState<File | null>(null);
-  const [publicKey, setPublicKey] = useState<File | null>(null);
-  const [expectedFingerprint, setExpectedFingerprint] = useState("");
   const [outputFilename, setOutputFilename] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [completedFilename, setCompletedFilename] = useState<string | null>(null);
@@ -49,63 +46,12 @@ export function EncryptWorkflow({
   const inFlightRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const capability = health.capabilities.encrypt;
-  const { result: inspection, error: inspectionError, loading: inspecting } = useKeyInspection(
-    capability.available ? publicKey : null,
-    health.maxPemBytes,
-    inspect
-  );
+  const recipients = useRecipients(health, inspect, clearOutcome);
   const fileError = file && file.size > health.maxFileBytes ? limitMessage("This file", health.maxFileBytes) : null;
-  const keyError = publicKey && publicKey.size > health.maxPemBytes ? limitMessage("This key file", health.maxPemBytes) : null;
-  const safeInspectionError = inspectionError ? "The recipient key could not be inspected." : null;
-  const recipientPublicKeyFingerprint =
-    inspection?.ok &&
-    inspection.keyInfo.key_type === "public" &&
-    isPublicKeyFingerprint(inspection.keyInfo.public_key_fingerprint)
-      ? inspection.keyInfo.public_key_fingerprint
-      : null;
-  const compatiblePublicKey = Boolean(
-    inspection?.ok &&
-      inspection.keyInfo.key_type === "public" &&
-      inspection.keyInfo.kem === health.kem &&
-      recipientPublicKeyFingerprint
-  );
-  const fingerprintError = recipientFingerprintError(expectedFingerprint,
-    compatiblePublicKey ? recipientPublicKeyFingerprint : null, health.supportsRecipientFingerprint === true);
-
-  const readinessReason = useMemo(() => {
-    if (!capability.available) return capability.reason;
-    if (!file) return "Choose a file to encrypt.";
-    if (fileError) return fileError;
-    if (!publicKey) return "Choose the recipient's public key.";
-    if (keyError) return keyError;
-    if (inspecting) return "Inspecting recipient key.";
-    if (safeInspectionError) return safeInspectionError;
-    if (!inspection?.ok) return "The recipient key could not be inspected.";
-    if (inspection.keyInfo.key_type !== "public") return "A public key is required to encrypt a file.";
-    if (inspection.keyInfo.kem !== health.kem) {
-      return `This public key uses ${inspection.keyInfo.kem}; encryption requires ${health.kem}.`;
-    }
-    if (!isPublicKeyFingerprint(inspection.keyInfo.public_key_fingerprint)) {
-      return "The recipient public key did not provide a valid fingerprint.";
-    }
-    if (fingerprintError) return fingerprintError;
-    if (!outputFilename.trim()) return "Enter an output filename.";
-    return null;
-  }, [
-    capability.available,
-    capability.reason,
-    file,
-    fileError,
-    fingerprintError,
-    health.kem,
-    inspection,
-    inspecting,
-    keyError,
-    outputFilename,
-    publicKey,
-    safeInspectionError
-  ]);
-  const canEncrypt = !readinessReason && !busy;
+  const readinessReason = !file ? "Choose a file to encrypt."
+    : recipients.rows.some(row => !row.file) ? "Choose a public key for each recipient."
+    : !outputFilename.trim() ? "Enter an output filename." : null;
+  const canEncrypt = capability.available && Boolean(recipients.keys) && !fileError && !readinessReason && !busy;
   const phase = deriveWorkflowPhase({
     ready: Boolean(canEncrypt),
     complete: Boolean(completedFilename)
@@ -135,12 +81,6 @@ export function EncryptWorkflow({
     clearOutcome();
   }
 
-  function selectPublicKey(nextFile: File | null) {
-    if (busy) return;
-    setPublicKey(nextFile);
-    clearOutcome();
-  }
-
   function updateOutputFilename(value: string) {
     if (busy) return;
     setOutputFilename(value);
@@ -149,7 +89,8 @@ export function EncryptWorkflow({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canEncrypt || !file || !publicKey || inFlightRef.current) return;
+    const { keys, expected } = recipients;
+    if (!canEncrypt || !file || !keys || inFlightRef.current) return;
 
     const requestId = requestIdRef.current + 1;
     const controller = new AbortController();
@@ -161,10 +102,9 @@ export function EncryptWorkflow({
     setCompletedFilename(null);
 
     try {
-      const expected = expectedFingerprint.trim();
       const result = expected
-        ? await encrypt(file, publicKey, outputFilename.trim(), controller.signal, expected)
-        : await encrypt(file, publicKey, outputFilename.trim(), controller.signal);
+        ? await encrypt(file, keys, outputFilename.trim(), controller.signal, expected)
+        : await encrypt(file, keys, outputFilename.trim(), controller.signal);
       if (!mountedRef.current || requestId !== requestIdRef.current) return;
       try {
         save(result);
@@ -184,19 +124,11 @@ export function EncryptWorkflow({
     }
   }
 
-  const keyClassification = !inspection
-    ? null
-    : compatiblePublicKey
-      ? "Compatible public key"
-      : inspection.keyInfo.key_type === "private"
-        ? "Private key — not valid for encryption"
-        : "Public key — not compatible";
-
   return (
     <WorkflowLayout
-      busy={busy || inspecting}
+      busy={busy || recipients.inspecting}
       capability={capability}
-      description="Protect a file for someone using their public key."
+      description="Protect a file using the public key of each recipient."
       phase={phase}
       title="Encrypt a file"
     >
@@ -211,20 +143,7 @@ export function EncryptWorkflow({
             label="File to encrypt"
             onFile={selectFile}
           />
-          <FilePicker
-            accept=".pem,application/x-pem-file"
-            disabled={busy}
-            error={keyError ?? undefined}
-            file={publicKey}
-            hint={`Recipient public PEM key, up to ${formatBytes(health.maxPemBytes)}`}
-            id="encrypt-public-key"
-            label="Recipient public key"
-            onFile={selectPublicKey}
-          />
-
-          {inspecting && <Notice kind="info" title="Inspecting recipient key">Checking safe key metadata locally.</Notice>}
-          {safeInspectionError && <Notice kind="error" title="Could not inspect recipient key">{safeInspectionError}</Notice>}
-
+          <RecipientFields id="encrypt" recipients={recipients} disabled={busy} maxPemBytes={health.maxPemBytes} />
           <section aria-label="Encryption review" className="workflow-review">
             <h2>Review</h2>
             <dl className="review-list">
@@ -236,27 +155,11 @@ export function EncryptWorkflow({
                 <dt>Size</dt>
                 <dd>{file ? formatBytes(file.size) : "Not selected"}</dd>
               </div>
-              <div>
-                <dt>Recipient key</dt>
-                <dd>{keyClassification ?? (publicKey ? "Awaiting inspection" : "Not selected")}</dd>
-              </div>
-              {compatiblePublicKey && recipientPublicKeyFingerprint && (
-                <div>
-                  <dt>Recipient public-key fingerprint</dt>
-                  <dd>{recipientPublicKeyFingerprint}</dd>
-                </div>
-              )}
+              {recipients.keys && <div>
+                <dt>Recipients</dt>
+                <dd>{recipients.rows.map(row => row.file?.name).join(", ")}</dd>
+              </div>}
             </dl>
-            {compatiblePublicKey && recipientPublicKeyFingerprint && (
-              <p className="field-hint">
-                Compare this complete fingerprint with the recipient over a separate trusted channel before
-                encrypting.
-              </p>
-            )}
-            <RecipientFingerprintField id="encrypt-expected-fingerprint" value={expectedFingerprint}
-              actual={compatiblePublicKey ? recipientPublicKeyFingerprint : null}
-              supported={health.supportsRecipientFingerprint === true} disabled={busy}
-              onChange={(value) => { setExpectedFingerprint(value); clearOutcome(); }} />
             <div className="output-filename-field">
               <label htmlFor="encrypt-output-filename">Output filename</label>
               <input
@@ -267,7 +170,7 @@ export function EncryptWorkflow({
                 value={outputFilename}
               />
             </div>
-            {readinessReason && !busy && readinessReason !== fileError && readinessReason !== keyError && readinessReason !== safeInspectionError && readinessReason !== fingerprintError && (
+            {readinessReason && !busy && !fileError && (
               <p className="workflow-readiness-reason" role="status">{readinessReason}</p>
             )}
           </section>
@@ -297,7 +200,7 @@ export function EncryptWorkflow({
           </div>
           <div>
             <dt>New file format version</dt>
-            <dd>{health.formatVersion}</dd>
+            <dd>{recipients.multiple ? health.multiRecipientFormatVersion : health.formatVersion}</dd>
           </div>
         </dl>
       </TechnicalDetails>

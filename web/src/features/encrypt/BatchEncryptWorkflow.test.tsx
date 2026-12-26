@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, type DownloadResult } from "../../api";
+import { ApiError, type DownloadResult, type EncryptionKeys } from "../../api";
 import { READY_HEALTH } from "../../test/fixtures";
 import { BatchEncryptWorkflow } from "./BatchEncryptWorkflow";
 
@@ -32,6 +32,35 @@ async function prepareBatch(user: ReturnType<typeof userEvent.setup>, files = [n
 }
 
 describe("BatchEncryptWorkflow", () => {
+  it("uses the same complete group for every file and clears all recipients together", async () => {
+    const user = userEvent.setup();
+    const other = `QE1-SHA3-256:${"b".repeat(64)}`;
+    const inspect = vi.fn().mockResolvedValueOnce(publicKeyInspection()).mockResolvedValueOnce({
+      ...publicKeyInspection(), keyInfo: { ...publicKeyInspection().keyInfo, public_key_fingerprint: other }
+    });
+    const encrypt = vi.fn().mockResolvedValueOnce(ciphertext("a.txt.pqc")).mockResolvedValueOnce(ciphertext("b.txt.pqc"));
+    const health = { ...READY_HEALTH, maxRecipients: 16, multiRecipientFormatVersion: 5 };
+    render(<BatchEncryptWorkflow health={health} inspect={inspect} encrypt={encrypt} />);
+    const files = [new File(["a"], "a.txt"), new File(["b"], "b.txt")];
+    await prepareBatch(user, files);
+    await user.click(screen.getByRole("button", { name: "Add recipient" }));
+    const second = new File(["PEM"], "second.pem");
+    await user.upload(screen.getByLabelText("Recipient 2 public key"), second);
+    await screen.findByText(other);
+    await user.click(screen.getByRole("button", { name: "Encrypt batch" }));
+    await screen.findByRole("button", { name: "Download b.txt.pqc" });
+    for (const [index, file] of files.entries()) {
+      expect(encrypt).toHaveBeenNthCalledWith(index + 1, file, { recipients: [
+        { file: expect.objectContaining({ name: "recipient.pem" }), fingerprint: FINGERPRINT },
+        { file: second, fingerprint: other }
+      ] }, `${file.name}.pqc`, expect.any(AbortSignal));
+    }
+    expect(screen.getByRole("button", { name: "Remove recipient 2" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Clear batch" }));
+    expect(screen.queryByLabelText("Recipient 2 public key")).not.toBeInTheDocument();
+    expect(screen.queryByText(FINGERPRINT)).not.toBeInTheDocument();
+  });
+
   it.each([
     ["not a fingerprint", true],
     [`QE1-SHA3-256:${"b".repeat(64)}`, true],
@@ -164,7 +193,7 @@ describe("BatchEncryptWorkflow", () => {
   it("retains ciphertext for explicit downloads and clears the batch for a new selection", async () => {
     const user = userEvent.setup();
     const inspect = vi.fn().mockResolvedValue(publicKeyInspection());
-    const encrypt = vi.fn((_file: File, _key: File, outputFilename: string) => Promise.resolve(ciphertext(outputFilename)));
+    const encrypt = vi.fn((_file: File, _key: EncryptionKeys, outputFilename: string) => Promise.resolve(ciphertext(outputFilename)));
     const save = vi.fn();
     const onPendingResultsChange = vi.fn();
     render(<BatchEncryptWorkflow encrypt={encrypt} health={READY_HEALTH} inspect={inspect} save={save} onPendingResultsChange={onPendingResultsChange} />);

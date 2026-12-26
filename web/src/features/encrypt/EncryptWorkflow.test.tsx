@@ -1,24 +1,25 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { ApiError } from "../../api";
+import { ApiError, type EncryptionKeys } from "../../api";
 import { READY_HEALTH } from "../../test/fixtures";
 import { EncryptWorkflow } from "./EncryptWorkflow";
 
 const TEST_PUBLIC_KEY_FINGERPRINT = `QE1-SHA3-256:${"a".repeat(64)}`;
+const GROUP_HEALTH = { ...READY_HEALTH, maxRecipients: 16, multiRecipientFormatVersion: 5 };
 
-function publicKeyInspection() {
+function publicKeyInspection(fingerprint = TEST_PUBLIC_KEY_FINGERPRINT) {
   return {
     ok: true,
     keyInfo: {
       kem: READY_HEALTH.kem,
       key_type: "public" as const,
-      public_key_fingerprint: TEST_PUBLIC_KEY_FINGERPRINT
+      public_key_fingerprint: fingerprint
     },
     display: {
       "Key Type": "Public",
       Algorithm: READY_HEALTH.kem,
-      "Public Key Fingerprint": TEST_PUBLIC_KEY_FINGERPRINT
+      "Public Key Fingerprint": fingerprint
     }
   };
 }
@@ -30,6 +31,87 @@ async function prepareEncryption(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("EncryptWorkflow", () => {
+  it("blocks an incomplete or mismatched group and sends a pin for every selected recipient", async () => {
+    const user = userEvent.setup();
+    const other = `QE1-SHA3-256:${"b".repeat(64)}`;
+    const inspect = vi.fn().mockResolvedValueOnce(publicKeyInspection()).mockResolvedValueOnce(publicKeyInspection(other));
+    const encrypt = vi.fn().mockResolvedValue({ filename: "shared.pqc", blob: new Blob() });
+    render(<EncryptWorkflow health={GROUP_HEALTH} inspect={inspect} encrypt={encrypt} save={vi.fn()} />);
+    await prepareEncryption(user);
+    await user.click(screen.getByRole("button", { name: "Add recipient" }));
+    expect(screen.getByLabelText("Recipient 2 public key")).toHaveFocus();
+    const submit = screen.getByRole("button", { name: "Encrypt file" });
+    expect(submit).toBeDisabled();
+    const key = new File(["second"], "second.pem");
+    await user.upload(screen.getByLabelText("Recipient 2 public key"), key);
+    expect(await screen.findByText(other)).toBeVisible();
+    const field = screen.getByLabelText("Expected recipient 2 fingerprint (optional)");
+    fireEvent.change(field, { target: { value: TEST_PUBLIC_KEY_FINGERPRINT } });
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(submit).toBeDisabled();
+    fireEvent.submit(field.closest("form")!);
+    expect(encrypt).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: ` ${other} ` } });
+    expect(screen.getByText("New file format version").nextSibling).toHaveTextContent("5");
+    await user.click(submit);
+    expect(encrypt).toHaveBeenCalledWith(expect.any(File), { recipients: [
+      { file: expect.objectContaining({ name: "recipient.pem" }), fingerprint: TEST_PUBLIC_KEY_FINGERPRINT },
+      { file: key, fingerprint: other }
+    ] }, "report_encrypted.pqc", expect.any(AbortSignal));
+  });
+
+  it("inspects multiple keys sequentially, blocks duplicates, and keeps the remaining key's expectation after removal", async () => {
+    const user = userEvent.setup();
+    let finish!: (value: ReturnType<typeof publicKeyInspection>) => void;
+    const inspect = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(publicKeyInspection());
+    const encrypt = vi.fn().mockResolvedValue({ filename: "report.pqc", blob: new Blob() });
+    render(<EncryptWorkflow health={GROUP_HEALTH} inspect={inspect} encrypt={encrypt} save={vi.fn()} />);
+    await user.upload(screen.getByLabelText("File to encrypt"), new File(["report"], "report.pdf"));
+    const second = new File(["PEM"], "copy.pem");
+    await user.upload(screen.getByLabelText("Recipient public key"), [new File(["PEM"], "original.pem"), second]);
+    expect(inspect).toHaveBeenCalledTimes(1);
+    const submit = screen.getByRole("button", { name: "Encrypt file" });
+    expect(submit).toBeDisabled();
+    await act(async () => finish(publicKeyInspection()));
+    expect(inspect).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText(/already in the recipient list/)).toBeVisible();
+    expect(submit).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Expected recipient 2 fingerprint (optional)"), { target: { value: TEST_PUBLIC_KEY_FINGERPRINT } });
+    await user.click(screen.getByRole("button", { name: "Remove recipient 1" }));
+    expect(screen.getByLabelText("Recipient public key")).toHaveFocus();
+    expect(screen.getByLabelText("Expected recipient fingerprint (optional)")).toHaveValue(TEST_PUBLIC_KEY_FINGERPRINT);
+    await user.click(submit);
+    expect(encrypt).toHaveBeenCalledWith(expect.any(File), second, "report_encrypted.pqc", expect.any(AbortSignal), TEST_PUBLIC_KEY_FINGERPRINT);
+  });
+
+  it.each([GROUP_HEALTH, READY_HEALTH])("rejects a drop exceeding the service limit as a whole (%#)", async health => {
+    const inspect = vi.fn();
+    render(<EncryptWorkflow health={health} inspect={inspect} encrypt={vi.fn()} />);
+    const files = Array.from({ length: (health.maxRecipients ?? 1) + 1 }, (_, index) => new File(["key"], `${index}.pem`));
+    const picker = screen.getByLabelText("Recipient public key");
+    fireEvent.drop(picker.closest("label")!, { dataTransfer: { files } });
+    expect(screen.getByText(/No keys from this selection were added/)).toBeVisible();
+    expect(inspect).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Encrypt file" })).toBeDisabled();
+  });
+
+  it("checks the combined key size before inspection and resumes after removing an excess key", async () => {
+    const user = userEvent.setup();
+    const inspect = vi.fn().mockResolvedValue(publicKeyInspection());
+    render(<EncryptWorkflow health={{ ...GROUP_HEALTH, maxPemBytes: 5 }} inspect={inspect} encrypt={vi.fn()} />);
+    await user.upload(screen.getByLabelText("File to encrypt"), new File(["report"], "report.pdf"));
+    await user.upload(screen.getByLabelText("Recipient public key"), [new File(["PEM"], "first.pem"), new File(["PEM"], "second.pem")]);
+    expect(screen.getByRole("alert")).toHaveTextContent("combined recipient keys exceed the 5 B limit");
+    expect(inspect).not.toHaveBeenCalled();
+    const submit = screen.getByRole("button", { name: "Encrypt file" });
+    expect(submit).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Remove recipient 2" }));
+    await screen.findByText("Compatible public key");
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(submit).toBeEnabled();
+  });
+
   it.each(["QE1-SHA3-256:abc", `QE1-SHA3-256:${"A".repeat(64)}`, `QE1-SHA3-256:${"b".repeat(64)}`, `QE1-SHA3-256:\n${"a".repeat(64)}`])(
     "blocks encryption when the expected fingerprint is malformed or mismatched (%s)", async (expected) => {
       const user = userEvent.setup();
@@ -227,7 +309,7 @@ describe("EncryptWorkflow", () => {
     let resolveEncryption: (value: { filename: string; blob: Blob }) => void;
     const inspect = vi.fn().mockResolvedValue(publicKeyInspection());
     const encrypt = vi.fn(
-      (_file: File, _publicKey: File, _outputFilename: string, _signal?: AbortSignal) =>
+      (_file: File, _publicKey: EncryptionKeys, _outputFilename: string, _signal?: AbortSignal) =>
         new Promise<{ filename: string; blob: Blob }>((resolve) => {
           resolveEncryption = resolve;
         })
@@ -274,7 +356,7 @@ describe("EncryptWorkflow", () => {
   it("aborts an in-flight encryption request on unmount", async () => {
     const inspect = vi.fn().mockResolvedValue(publicKeyInspection());
     const encrypt = vi.fn(
-      (_file: File, _publicKey: File, _outputFilename: string, _signal?: AbortSignal) =>
+      (_file: File, _publicKey: EncryptionKeys, _outputFilename: string, _signal?: AbortSignal) =>
         new Promise<{ filename: string; blob: Blob }>(() => undefined)
     );
     const user = userEvent.setup();

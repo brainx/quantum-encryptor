@@ -18,7 +18,6 @@ from urllib.parse import quote, urlsplit
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import FormData, UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.routing import BaseRoute, Mount, Route
@@ -26,6 +25,17 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from api_jobs import FileJob, JobError, JobStore, RESULT_TTL_SECONDS, encrypted_limit
+from api_recipients import MultiRecipients, load_recipients, read_recipients, recipient_metadata
+from api_uploads import (
+    ApiError,
+    RequestBodyTooLarge,
+    SMALL_FORM_MAX_BYTES,
+    form_text as _form_text,
+    form_upload as _form_upload,
+    parse_form as _form,
+    read_upload_bytes as _read_upload_bytes,
+    read_upload_text as _read_upload_text,
+)
 from api_worker import CryptoWorker
 from crypto_config import cfg
 import crypto_core as core
@@ -58,7 +68,6 @@ def _allowed_browser_authorities(app_port: int, enable_vite_dev: bool) -> frozen
 
 APP_ROOT = Path(__file__).resolve().parent
 MULTIPART_OVERHEAD_BYTES = 1024 * 1024
-SMALL_FORM_MAX_BYTES = 64 * 1024
 PASSWORD_FIELD_MAX_BYTES = 4096
 _crypto_operation_lock = Lock()
 LOCAL_API_PORT = _configured_port(os.environ.get("PORT", "4000"))
@@ -100,28 +109,8 @@ def _static_app_dir() -> Path:
 STATIC_APP_DIR = _static_app_dir()
 
 
-class RequestBodyTooLarge(Exception):
-    """Raised when an API request body exceeds the configured pre-parse limit."""
-
-
 class _DuplicateHeaderError(Exception):
     """Raised when a security-sensitive request header is repeated."""
-
-
-class ApiError(Exception):
-    """Safe API error that can be returned to the browser."""
-
-    def __init__(self, status_code: int, code: str, message: str) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.code = code
-        self.message = message
-
-
-def format_size(byte_count: int) -> str:
-    """Format a byte count for user-facing validation messages."""
-    mib = byte_count / (1024 * 1024)
-    return f"{mib:.1f} MiB"
 
 
 def sanitize_download_filename(filename: str, fallback: str) -> str:
@@ -175,23 +164,6 @@ def _download_response(data: bytes, filename: str, media_type: str = "applicatio
         media_type=media_type,
         headers={"Content-Disposition": _content_disposition(filename)},
     )
-
-
-async def _form(request: Request, max_files: int = 2, max_fields: int = 6):
-    try:
-        return await request.form(
-            max_files=max_files,
-            max_fields=max_fields,
-            max_part_size=cfg.MAX_ENCRYPTED_FILE_BYTES,
-        )
-    except RequestBodyTooLarge as exc:
-        raise ApiError(
-            413,
-            "request_too_large",
-            "Request body exceeds the configured size limit.",
-        ) from exc
-    except Exception as exc:
-        raise ApiError(400, "invalid_form", "Could not parse the submitted form data.") from exc
 
 
 def _api_body_limit(path: str) -> int | None:
@@ -527,57 +499,6 @@ class CryptoAdmissionMiddleware:
             lease.close()
 
 
-def _form_text(form: Any, name: str, required: bool = True) -> str:
-    value = form.get(name)
-    if value is None:
-        if required:
-            raise ApiError(400, "missing_field", f"Missing required field: {name}.")
-        return ""
-    if isinstance(value, UploadFile):
-        raise ApiError(400, "invalid_field", f"Field {name} must be text.")
-    return str(value)
-
-
-def _form_recipient_fingerprint(form: FormData) -> str | None:
-    values = form.getlist("expected_recipient_fingerprint")
-    if not values:
-        return None
-    if len(values) != 1 or not isinstance(values[0], str):
-        raise core.InvalidRecipientFingerprintError("Provide the complete canonical recipient fingerprint.")
-    return core.validate_recipient_fingerprint(values[0])
-
-
-def _form_upload(form: Any, name: str) -> UploadFile:
-    value = form.get(name)
-    if not isinstance(value, UploadFile):
-        raise ApiError(400, "missing_file", f"Missing required file upload: {name}.")
-    return value
-
-
-async def _read_upload_bytes(upload: UploadFile, max_bytes: int, label: str) -> bytes:
-    try:
-        data = await upload.read(max_bytes + 1)
-    except Exception as exc:
-        raise ApiError(400, "read_failed", f"Could not read {label}.") from exc
-    finally:
-        await upload.close()
-    if len(data) > max_bytes:
-        raise ApiError(
-            413,
-            "file_too_large",
-            f"{label} exceeds the maximum supported size of {format_size(max_bytes)}.",
-        )
-    return data
-
-
-async def _read_upload_text(upload: UploadFile, max_bytes: int, label: str) -> str:
-    data = await _read_upload_bytes(upload, max_bytes, label)
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ApiError(400, "invalid_text", f"{label} must be a UTF-8 text file.") from exc
-
-
 def _capability(available: bool, reason: str = "") -> dict[str, bool | str]:
     return {"available": available, "reason": "" if available else reason}
 
@@ -632,6 +553,8 @@ def _health_payload() -> dict[str, Any]:
         "supportsPublicKeyRecovery": True,
         "supportsFileVerification": True,
         "supportsRecipientFingerprint": True,
+        "maxRecipients": cfg.MAX_RECIPIENTS,
+        "multiRecipientFormatVersion": cfg.MULTI_FORMAT_VERSION,
         "backendReady": current_backend_ready,
         "backendMessage": backend_message,
         "capabilities": capabilities,
@@ -916,6 +839,7 @@ async def inspect_file(request: Request) -> JSONResponse:
                 "authenticated": False,
                 "metadata": {
                     "formatVersion": metadata.version,
+                    **recipient_metadata(metadata),
                     "kem": metadata.kem_alg,
                     "headerBytes": metadata.header_bytes,
                     "kemCiphertextBytes": metadata.kem_ciphertext_bytes,
@@ -955,6 +879,7 @@ def _verify_encrypted_file(encrypted_blob: bytes, private_pem: str, password: st
                 "verified": True,
                 "kem": detected_alg or kem_alg,
                 "formatVersion": metadata.version,
+                **recipient_metadata(metadata),
                 "bytesVerified": len(plaintext),
                 "publicKeyFingerprint": core.get_private_key_public_fingerprint(private_key, kem_alg),
             }
@@ -983,20 +908,11 @@ async def verify_file(request: Request) -> JSONResponse:
         await request.close()
 
 
-def _encrypt_bytes(input_data: bytes, public_pem: str, expected_recipient_fingerprint: str | None = None) -> bytes:
-    public_key_bytes, kem_alg_from_key, key_type = core.load_key_pem(public_pem)
-    if not public_key_bytes or not kem_alg_from_key or key_type != "public":
-        raise ApiError(400, "invalid_public_key", "Upload a supported PQC public key PEM file.")
-    if kem_alg_from_key != cfg.HYBRID_KEM_ALG:
-        raise ApiError(
-            400,
-            "legacy_public_key",
-            "Generate a new ML-KEM-768+X25519-v2 public key for encryption.",
-        )
-
-    if expected_recipient_fingerprint is not None:
-        core.verify_recipient_fingerprint(public_key_bytes, kem_alg_from_key, expected_recipient_fingerprint)
-    encrypted_blob = core.encrypt_file_pro(input_data, public_key_bytes, kem_alg_from_key)
+def _encrypt_bytes(
+    input_data: bytes, public_pem: str | MultiRecipients, expected_recipient_fingerprint: str | None = None
+) -> bytes:
+    public_key_bytes = load_recipients(public_pem, expected_recipient_fingerprint)
+    encrypted_blob = core.encrypt_file_pro(input_data, public_key_bytes, cfg.HYBRID_KEM_ALG)
     del input_data
     del public_key_bytes
     if encrypted_blob is None:
@@ -1007,10 +923,14 @@ def _encrypt_bytes(input_data: bytes, public_pem: str, expected_recipient_finger
 
 async def encrypt_file(request: Request) -> Response:
     try:
-        form = await _form(request, max_files=3)
-        expected_recipient_fingerprint = _form_recipient_fingerprint(form)
+        form = await _form(
+            request,
+            max_files=cfg.MAX_RECIPIENTS + 1,
+            max_fields=cfg.MAX_RECIPIENTS + 1,
+            max_part_size=SMALL_FORM_MAX_BYTES,
+        )
         uploaded_file = _form_upload(form, "file")
-        public_key_file = _form_upload(form, "public_key")
+        public_pem, expected_recipient_fingerprint = await read_recipients(form, "public_key")
         original_filename = Path(uploaded_file.filename or "file")
         suggested_filename = f"{original_filename.stem or 'file'}_encrypted.pqc"
         output_filename = sanitize_download_filename(
@@ -1018,7 +938,6 @@ async def encrypt_file(request: Request) -> Response:
         )
 
         input_data = await _read_upload_bytes(uploaded_file, cfg.MAX_FILE_BYTES, "Input file")
-        public_pem = await _read_upload_text(public_key_file, cfg.MAX_PEM_BYTES, "Public key file")
         encrypted_blob = await request.state.crypto_lease.run(
             _encrypt_bytes, input_data, public_pem, expected_recipient_fingerprint
         )
@@ -1167,11 +1086,22 @@ async def upload_job(request: Request) -> JSONResponse:
 async def start_job(request: Request) -> JSONResponse:
     try:
         jobs, job = _request_job(request)
-        form = await _form(request, max_files=2, max_fields=3)
-        expected_recipient_fingerprint = _form_recipient_fingerprint(form)
-        if expected_recipient_fingerprint is not None and job.mode != "encrypt":
-            raise core.InvalidRecipientFingerprintError("Recipient verification applies only to encryption.")
-        pem = await _read_upload_text(_form_upload(form, "key"), cfg.MAX_PEM_BYTES, "Key file")
+        if job.mode == "encrypt":
+            form = await _form(
+                request,
+                max_files=cfg.MAX_RECIPIENTS,
+                max_fields=cfg.MAX_RECIPIENTS + 1,
+                max_part_size=SMALL_FORM_MAX_BYTES,
+            )
+            pem, expected_recipient_fingerprint = await read_recipients(form, "key")
+        else:
+            form = await _form(request, max_files=2, max_fields=3)
+            if "expected_recipient_fingerprint" in form:
+                raise core.InvalidRecipientFingerprintError("Recipient verification applies only to encryption.")
+            if {"recipient_key", "public_key", "private_key"}.intersection(form) or len(form.getlist("key")) > 1:
+                raise ApiError(400, "invalid_key", "Provide a single private key.")
+            pem = await _read_upload_text(_form_upload(form, "key"), cfg.MAX_PEM_BYTES, "Key file")
+            expected_recipient_fingerprint = None
         password = "" if job.mode == "encrypt" else _workflow_password(form)
         filename = f"{job.filename}.pqc" if job.mode == "encrypt" else guess_decrypted_filename(Path(job.filename))
         jobs.start(
