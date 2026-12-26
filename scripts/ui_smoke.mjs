@@ -364,8 +364,30 @@ try {
 
   await openKeyTool(page, "Generate keys");
   await page.getByRole("heading", { name: "Generate keys" }).waitFor();
-  await page.getByLabel("Private key password", { exact: true }).fill("correct-horse-battery-staple");
-  await page.getByLabel("Confirm private key password").fill("correct-horse-battery-staple");
+  // Simulate a password manager filling both fields without dispatching input events.
+  const password = page.getByLabel("Private key password", { exact: true });
+  const confirmation = page.getByLabel("Confirm private key password");
+  const autofilled = "example-test-value-472";
+  await password.focus();
+  for (const field of [password, confirmation]) {
+    await field.evaluate((input, value) => { input.value = value; }, autofilled);
+  }
+  for (const action of ["Show", "Hide", "Show", "Hide"]) {
+    await page.getByRole("button", { name: `${action} password` }).first().click();
+    assert.equal(await password.getAttribute("type"), action === "Show" ? "text" : "password");
+    assert.equal(await password.inputValue(), autofilled);
+    assert.equal(await confirmation.inputValue(), autofilled);
+    assert.equal(await confirmation.getAttribute("type"), "password");
+  }
+  assert.equal(await page.getByRole("button", { name: "Generate key pair" }).isEnabled(), true);
+  // Simulate browser-enforced masking even when the input type is text.
+  const mask = await page.addStyleTag({ content: ".password-field input[type=text] { -webkit-text-security: disc !important; }" });
+  await page.getByRole("button", { name: "Show password" }).first().click();
+  await expectText(page, "Your browser is keeping this password hidden. View it in your password manager.");
+  assert.equal(await password.getAttribute("type"), "password");
+  await mask.evaluate(element => element.remove());
+  await password.fill("correct-horse-battery-staple");
+  await confirmation.fill("correct-horse-battery-staple");
   await page.getByRole("button", { name: "Generate key pair" }).click();
   await expectText(page, "Key pair generated");
   await expectText(page, "quantum_public.pem");

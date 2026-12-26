@@ -3,7 +3,7 @@ import { generateKeys, type GenerateKeysOperation, type GeneratedKeys, type Heal
 import { isAbortError, safeOperationError } from "../../api/errors";
 import { ActionButton } from "../../components/ActionButton";
 import { Notice } from "../../components/Notice";
-import { PasswordField } from "../../components/PasswordField";
+import { PasswordField, PasswordForm } from "../../components/PasswordField";
 import { TechnicalDetails } from "../../components/TechnicalDetails";
 import { WorkflowLayout } from "../../components/WorkflowLayout";
 import { downloadText } from "../../lib/download";
@@ -128,7 +128,7 @@ export function GenerateKeysWorkflow({ health, generate = generateKeys, onSensit
       </Notice>
 
       {capability.available && !hasGeneratedKeys && (
-        <form className="generate-keys-form" onSubmit={submit}>
+        <PasswordForm className="generate-keys-form" onSubmit={submit}>
           <PasswordField
             autoComplete="new-password"
             describedBy="generate-password-requirements"
@@ -162,7 +162,7 @@ export function GenerateKeysWorkflow({ health, generate = generateKeys, onSensit
           <ActionButton busy={busy} busyLabel="Generating key pair" disabled={!canGenerate} type="submit">
             Generate key pair
           </ActionButton>
-        </form>
+        </PasswordForm>
       )}
 
       {error && <Notice kind="error" title="Key generation failed">{error}</Notice>}

@@ -11,7 +11,7 @@ import { isAbortError, safeOperationError } from "../../api/errors";
 import { ActionButton } from "../../components/ActionButton";
 import { FilePicker } from "../../components/FilePicker";
 import { Notice } from "../../components/Notice";
-import { PasswordField } from "../../components/PasswordField";
+import { PasswordField, PasswordForm } from "../../components/PasswordField";
 import { WorkflowLayout } from "../../components/WorkflowLayout";
 import { useKeyInspection } from "../../hooks/useKeyInspection";
 import { downloadBlob } from "../../lib/download";
@@ -54,6 +54,7 @@ export function ChangeKeyPasswordWorkflow({
   const validPrivateKey = inspection?.ok && inspection.keyInfo.key_type === "private" &&
     inspection.keyInfo.private_key_encrypted === true;
   const locked = busy || updatedKey !== null;
+  const passwordsLocked = locked || inspecting;
   const ready = capability.available && validPrivateKey && !keyError && !inspecting && !inspectionError &&
     Boolean(currentPassword) && currentPassword !== newPassword && checks.every((check) => check.met);
 
@@ -133,7 +134,7 @@ export function ChangeKeyPasswordWorkflow({
         This creates a new encrypted key file. Existing copies still accept the old password; changing this copy does not revoke them.
       </Notice>
       {capability.available && !updatedKey && (
-        <form className="change-key-password-form" onSubmit={submit}>
+        <PasswordForm className="change-key-password-form" onSubmit={submit}>
           <FilePicker id="change-password-private-key" label="Private key" file={privateKey}
             accept=".pem,application/x-pem-file" hint={`Encrypted private PEM key, up to ${formatBytes(health.maxPemBytes)}`}
             disabled={locked} error={keyError ?? undefined} onFile={(file) => {
@@ -148,11 +149,11 @@ export function ChangeKeyPasswordWorkflow({
             ? <p>Supported encrypted private key</p>
             : <p role="alert">Choose a supported encrypted private key.</p>)}
           <PasswordField id="change-password-current" label="Current password" autoComplete="current-password"
-            disabled={locked} value={currentPassword} onChange={setCurrentPassword} />
+            disabled={passwordsLocked} value={currentPassword} onChange={setCurrentPassword} />
           <PasswordField id="change-password-new" label="New password" autoComplete="new-password"
-            describedBy="change-password-policy" disabled={locked} value={newPassword} onChange={setNewPassword} />
+            describedBy="change-password-policy" disabled={passwordsLocked} value={newPassword} onChange={setNewPassword} />
           <PasswordField id="change-password-confirm" label="Confirm new password" autoComplete="new-password"
-            describedBy="change-password-policy" disabled={locked} value={confirmation} onChange={setConfirmation} />
+            describedBy="change-password-policy" disabled={passwordsLocked} value={confirmation} onChange={setConfirmation} />
           <ul aria-label="New password requirements" className="password-policy" id="change-password-policy">
             {checks.map((check) => <li key={check.label} className={check.met ? "password-policy-met" : undefined}>
               <span aria-hidden="true">{check.met ? "✓" : "○"}</span>{check.label}
@@ -162,7 +163,7 @@ export function ChangeKeyPasswordWorkflow({
             </li>
           </ul>
           <ActionButton type="submit" busy={busy} busyLabel="Changing key password" disabled={!ready || locked}>Change key password</ActionButton>
-        </form>
+        </PasswordForm>
       )}
       {error && <Notice kind="error" title="Password change needs attention">{error}</Notice>}
       {updatedKey && (

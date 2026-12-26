@@ -33,6 +33,23 @@ describe("ChangeKeyPasswordWorkflow", () => {
     expect(screen.getByRole("button", { name: "Change key password" })).toBeEnabled();
   });
 
+  it("blocks password entry during inspection but allows replacing the pending key", async () => {
+    const user = userEvent.setup();
+    const inspect = inspectPrivate().mockReturnValueOnce(new Promise(() => undefined));
+    render(<ChangeKeyPasswordWorkflow health={READY_HEALTH} inspect={inspect} />);
+    const key = screen.getByLabelText("Private key");
+    const labels = ["Current password", "New password", "Confirm new password"];
+
+    await user.upload(key, new File(["first"], "first.pem"));
+    expect(screen.getByText("Inspecting private key.")).toBeVisible();
+    for (const label of labels) expect(screen.getByLabelText(label)).toBeDisabled();
+    expect(key).toBeEnabled();
+
+    await user.upload(key, new File(["second"], "second.pem"));
+    await screen.findByText("Supported encrypted private key");
+    for (const label of labels) expect(screen.getByLabelText(label)).toBeEnabled();
+  });
+
   it.each([
     { key_type: "public", kem: READY_HEALTH.kem },
     { key_type: "private", kem: READY_HEALTH.kem, private_key_encrypted: false }
@@ -67,9 +84,12 @@ describe("ChangeKeyPasswordWorkflow", () => {
     await prepare(user);
     await user.type(screen.getByLabelText("Confirm new password", { exact: true }), "mismatch");
     expect(screen.getByRole("button", { name: "Change key password" })).toBeDisabled();
+    await user.click(screen.getAllByRole("button", { name: "Show password" })[1]);
+    expect(screen.getByLabelText("New password")).toHaveAttribute("type", "text");
     await user.upload(screen.getByLabelText("Private key", { exact: true }), new File(["different"], "next.pem"));
     expect(screen.getByLabelText("Current password", { exact: true })).toHaveValue("");
     expect(screen.getByLabelText("New password", { exact: true })).toHaveValue("");
+    expect(screen.getByLabelText("New password")).toHaveAttribute("type", "password");
     expect(screen.getByLabelText("Confirm new password", { exact: true })).toHaveValue("");
   });
 
