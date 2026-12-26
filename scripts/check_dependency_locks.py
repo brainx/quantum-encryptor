@@ -21,7 +21,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 
 ALLOWED_RUNTIME_ONLY_REQUIREMENTS = {
-    "httptools": Requirement("httptools>=0.8.0,<0.9"),
+    "httptools": Requirement("httptools>=0.9.0,<0.10"),
 }
 EXPECTED_TOOLCHAIN = {
     "platform": "Linux",
@@ -29,13 +29,13 @@ EXPECTED_TOOLCHAIN = {
     "distribution": "ubuntu",
     "distribution-version": "24.04",
     "python": "3.13.15",
-    "pip": "26.2.1",
-    "pip-tools": "7.6.1",
-    "packaging": "26.2",
+    "pip": "26.2.2",
+    "pip-tools": "7.6.2",
+    "packaging": "26.4",
     "build": "1.6.1",
-    "click": "8.5.0",
+    "click": "8.5.1",
     "pyproject-hooks": "1.2.0",
-    "setuptools": "84.0.0",
+    "setuptools": "84.2.1",
     "wheel": "0.48.0",
     "node": "22.23.1",
     "npm": "10.9.8",
