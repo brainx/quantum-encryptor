@@ -8,6 +8,9 @@ This project follows a practical semantic-versioning style.
 
 ### Fixed
 
+- Prevent CLI outputs from replacing input keys and reject colliding key-pair filenames.
+- Preserve restored folders if an interruption lands just after publication.
+- Release abandoned large-file jobs after active work or downloads finish and reset refresh recovery for the next job.
 - Keep POSIX CLI output writes anchored to the validated directory when a parent path changes during a write.
 - Report missing output directories as invalid input and support overwriting long filenames.
 - Close all parsed API uploads when a request fails validation.
@@ -31,6 +34,7 @@ This project follows a practical semantic-versioning style.
 
 ### Changed
 
+- Consolidated Python, web and GitHub Actions updates, paired native liboqs with its 0.17.0 wrapper, and grouped routine Dependabot updates by ecosystem.
 - Retired the Streamlit application, temporary startup fallback, packaging
   surface, and superseded reference screenshots. `./start.sh` now serves the
   React/Vite interface through the loopback-only Python API as the sole GUI.

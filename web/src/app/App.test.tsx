@@ -23,7 +23,7 @@ const client = vi.hoisted(() => ({
 }));
 
 const largeJobs = vi.hoisted(() => ({
-  create: vi.fn(), upload: vi.fn(), start: vi.fn(), status: vi.fn(), cancel: vi.fn(), clear: vi.fn(), download: vi.fn()
+  create: vi.fn(), upload: vi.fn(), start: vi.fn(), status: vi.fn(), cancel: vi.fn(), clear: vi.fn(), abandon: vi.fn(), download: vi.fn()
 }));
 
 vi.mock("../api/largeFiles", async (importOriginal) => ({
@@ -47,6 +47,7 @@ async function openLargeFile(user: ReturnType<typeof userEvent.setup>, mode: "en
   largeJobs.status.mockResolvedValue(largeSnapshot(mode, "running"));
   largeJobs.cancel.mockResolvedValue(largeSnapshot(mode, "cancelled"));
   largeJobs.clear.mockResolvedValue({ ok: true });
+  largeJobs.abandon.mockResolvedValue({ ok: true });
   render(<App />);
   await screen.findByRole("heading", { name: "Encrypt a file" });
   await user.click(screen.getByRole("button", { name: "Large files" }));
@@ -243,6 +244,7 @@ describe("App", () => {
     expect(confirm).not.toHaveBeenCalled();
     expect(largeJobs.cancel).not.toHaveBeenCalled();
     expect(largeJobs.clear).not.toHaveBeenCalled();
+    expect(largeJobs.abandon).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Large files" }));
     await screen.findByRole("button", { name: "Download result" });
     expect(screen.getByLabelText("Operation")).toHaveValue("decrypt");
@@ -286,7 +288,7 @@ describe("App", () => {
     expect(sessionStorage.getItem(LARGE_FILE_RECOVERY_KEY)).toBe(id);
   });
 
-  it("guards an active large-file upload and requests cancellation only after confirmed navigation", async () => {
+  it("guards an active large-file upload and abandons it only after confirmed navigation", async () => {
     const user = userEvent.setup();
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     await openLargeFile(user, "encrypt");
@@ -299,10 +301,12 @@ describe("App", () => {
     expect(confirm).toHaveBeenCalledWith("A large-file operation or temporary result is still available. Leave and request cleanup? Interrupted cleanup will finish when the job expires.");
     expect(screen.getByRole("heading", { name: "Large files" })).toBeVisible();
     expect(largeJobs.cancel).not.toHaveBeenCalled();
+    expect(largeJobs.abandon).not.toHaveBeenCalled();
     confirm.mockReturnValue(true);
     await user.click(screen.getByRole("button", { name: "Inspect key" }));
     expect(screen.getByRole("heading", { name: "Inspect a key" })).toBeVisible();
-    expect(largeJobs.cancel).toHaveBeenCalledWith("large-job");
+    expect(largeJobs.abandon).toHaveBeenCalledWith("large-job");
+    expect(largeJobs.cancel).not.toHaveBeenCalled();
     expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
     await act(async () => resolveUpload(largeSnapshot("encrypt", "ready")));
     expect(largeJobs.start).not.toHaveBeenCalled();

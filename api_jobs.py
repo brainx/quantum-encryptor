@@ -160,14 +160,33 @@ class JobStore:
         self.job = job
         return job
 
-    def get(self, identifier: str) -> FileJob:
+    def matching_job(self, identifier: str) -> FileJob | None:
+        """Include hidden jobs while their worker or transfer still owns files."""
         job = self.job
-        if job is None or not secrets.compare_digest(job.id, identifier) or job.discard:
+        if job is None or not identifier.isascii() or not secrets.compare_digest(job.id, identifier):
+            return None
+        return job
+
+    def get(self, identifier: str) -> FileJob:
+        job = self.matching_job(identifier)
+        if job is None or job.discard:
             raise JobError(410, "job_expired", "The temporary job has expired or was cleared. Run the operation again.")
         if time.monotonic() >= job.deadline:
             self.cancel(job, discard=True)
             raise JobError(410, "job_expired", "The temporary job has expired. Run the operation again.")
         return job
+
+    def abandon(self, identifier: str) -> None:
+        """Forget a departing client's job as soon as its current owner releases the files."""
+        job = self.matching_job(identifier)
+        if job is None or job.discard:
+            return
+        if job.downloading:
+            # The attachment belongs to the browser. Hide it from new requests
+            # but let finish_download release it after the last response send.
+            job.discard = True
+        else:
+            self.cancel(job, discard=True)
 
     def cancel(self, job: FileJob, *, discard: bool = False) -> None:
         job.cancel.set()

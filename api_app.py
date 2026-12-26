@@ -1128,10 +1128,7 @@ def _job_error(exc: Exception) -> JSONResponse:
 
 def _request_job(request: Request) -> tuple[JobStore, FileJob]:
     jobs: JobStore = request.app.state.jobs
-    identifier = request.path_params["identifier"]
-    if not identifier.isascii():
-        raise JobError(410, "job_expired", "The temporary job has expired or was cleared. Run the operation again.")
-    return jobs, jobs.get(identifier)
+    return jobs, jobs.get(request.path_params["identifier"])
 
 
 async def reserve_job(request: Request) -> JSONResponse:
@@ -1204,14 +1201,22 @@ async def cancel_job(request: Request) -> JSONResponse:
         return _job_error(exc)
 
 
+async def abandon_job(request: Request) -> JSONResponse:
+    try:
+        jobs: JobStore = request.app.state.jobs
+        jobs.abandon(request.path_params["identifier"])
+        return _success_json({})
+    except Exception as exc:
+        return _job_error(exc)
+
+
 async def clear_job(request: Request) -> JSONResponse:
     try:
         jobs: JobStore = request.app.state.jobs
-        job = jobs.job
-        identifier = request.path_params["identifier"]
         # Expiry may already have hidden a cancelling job from get(). Clearing must
         # still wait for that job's native work and file ownership to finish.
-        if job is None or not identifier.isascii() or not secrets.compare_digest(job.id, identifier):
+        job = jobs.matching_job(request.path_params["identifier"])
+        if job is None:
             return _success_json({})
         if job.downloading:
             raise JobError(409, "download_busy", "Wait for the active download to finish before clearing this job.")
@@ -1316,6 +1321,7 @@ def create_app() -> ASGIApp:
         Route("/api/jobs/{identifier}/start", start_job, methods=["POST"]),
         Route("/api/jobs/{identifier}/status", status_job, methods=["POST"]),
         Route("/api/jobs/{identifier}/cancel", cancel_job, methods=["POST"]),
+        Route("/api/jobs/{identifier}/abandon", abandon_job, methods=["POST"]),
         Route("/api/jobs/{identifier}/clear", clear_job, methods=["POST"]),
         Route("/api/jobs/{identifier}/download", download_job, methods=["POST"]),
     ]
