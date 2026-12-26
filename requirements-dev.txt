@@ -2,7 +2,7 @@
 pytest>=9.2.0
 pytest-cov>=4.0.0
 black>=26.10.1
-mypy>=2.4.1
+mypy>=2.5.0
 flake8>=7.4.1
 bandit>=1.8.0
 # pip-audit uses CacheControl's file cache, whose patched filelock requires Python 3.11.
@@ -10,8 +10,8 @@ pip-audit>=2.8.0; python_version >= "3.11"
 filelock>=4.3.0; python_version >= "3.11"
 certifi>=2026.10.18
 # Require the patched installer and a compatible lock compiler.
-pip>=26.2.2
-pip-tools>=7.6.2
+pip>=26.3.1
+pip-tools>=7.7.0
 build>=1.6.1
 twine>=5.0.0
 # Keep the hashed dev lock portable when generated outside Linux.
@@ -19,7 +19,7 @@ SecretStorage>=3.2; sys_platform == "linux"
 jeepney>=0.6; sys_platform == "linux"
 setuptools>=84.1.0
 wheel>=0.48.0
-docutils>=0.23.1
+docutils>=0.23.2
 # Sphinx 9.2 is the first release supporting patched docutils.
 sphinx>=9.2.0; python_version >= "3.13"
 sphinx-rtd-theme>=3.1.1; python_version >= "3.13"
