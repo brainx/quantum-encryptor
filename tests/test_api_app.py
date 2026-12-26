@@ -158,6 +158,7 @@ async def _call_app_raw(
     app = api_app.create_app()
     sent: list[dict[str, Any]] = []
     request_sent = False
+    response_complete = asyncio.Event()
     request_headers = list(headers) if headers is not None else [(b"content-length", str(len(body)).encode("ascii"))]
     if host is None:
         host = api_app.LOCAL_API_HOST_HEADER
@@ -167,12 +168,17 @@ async def _call_app_raw(
     async def receive():
         nonlocal request_sent
         if request_sent:
+            # File responses can watch for disconnects while reading the file.
+            # Finishing the request body does not mean the client has left.
+            await response_complete.wait()
             return {"type": "http.disconnect"}
         request_sent = True
         return {"type": "http.request", "body": body, "more_body": False}
 
     async def send(message):
         sent.append(message)
+        if message["type"] == "http.response.body" and not message.get("more_body", False):
+            response_complete.set()
 
     scope = {
         "type": "http",
