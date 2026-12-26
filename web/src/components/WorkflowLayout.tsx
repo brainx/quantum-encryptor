@@ -1,4 +1,7 @@
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
+import { ModePicker } from "../app/AppShell";
+import { NavigationContext } from "../app/navigation";
+import { Icon } from "./Icon";
 import type { Capability } from "../api";
 import type { WorkflowPhase } from "../lib/workflow";
 import { Notice } from "./Notice";
@@ -19,13 +22,20 @@ const phaseLabels: Record<WorkflowPhase, string> = {
 };
 
 export function WorkflowLayout({ title, description, phase, capability, busy = false, children }: WorkflowLayoutProps) {
+  const nav = useContext(NavigationContext);
   return (
     <section aria-busy={busy || undefined} className="workflow-layout">
+      {nav?.section.id === "keys" && (
+        <button className="workflow-back" type="button" onClick={() => nav.navigate("keys")}>
+          <Icon name="back" /> Back to my keys
+        </button>
+      )}
       <header className="workflow-header">
         <h1>{title}</h1>
-        <p>{description}</p>
+        <ModePicker />
+        <p className={nav?.section.operation ? "visually-hidden" : undefined}>{description}</p>
       </header>
-      <ol aria-label="Workflow progress" className="workflow-phases">
+      <ol aria-label="Workflow progress" className="workflow-phases visually-hidden">
         {(Object.keys(phaseLabels) as WorkflowPhase[]).map((value) => (
           <li aria-current={phase === value ? "step" : undefined} className={phase === value ? "is-current" : undefined} key={value}>
             {phaseLabels[value]}

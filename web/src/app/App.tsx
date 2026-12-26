@@ -1,11 +1,12 @@
 import { AppShell } from "./AppShell";
+import { RecipientProvider } from "../features/recipients/RecipientBook";
 import { ActiveWorkflow } from "./ActiveWorkflow";
 import { useEngineHealth } from "./useEngineHealth";
 import { useWorkflowNavigation } from "./useWorkflowNavigation";
 
 export default function App() {
   const { health, healthError, retry } = useEngineHealth();
-  const { activeView, navigate, onPendingChange, onRecoveryChange } = useWorkflowNavigation();
+  const { activeView, navigate, largeMode, setLargeMode, onPendingChange, onRecoveryChange } = useWorkflowNavigation();
 
   if (!health) {
     return (
@@ -26,13 +27,18 @@ export default function App() {
   }
 
   return (
-    <AppShell activeView={activeView} health={health} onNavigate={navigate}>
-      <ActiveWorkflow
-        view={activeView}
-        health={health}
-        onPendingChange={onPendingChange}
-        onRecoveryChange={onRecoveryChange}
-      />
-    </AppShell>
+    <RecipientProvider health={health}>
+      <AppShell activeView={activeView} health={health} onNavigate={navigate} largeMode={largeMode}>
+        <ActiveWorkflow
+          view={activeView}
+          health={health}
+          onNavigate={navigate}
+          largeMode={largeMode}
+          onModeChange={setLargeMode}
+          onPendingChange={onPendingChange}
+          onRecoveryChange={onRecoveryChange}
+        />
+      </AppShell>
+    </RecipientProvider>
   );
 }

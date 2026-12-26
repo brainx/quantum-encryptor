@@ -1,0 +1,59 @@
+.tools {
+  display: grid;
+  gap: 8px;
+}
+
+.tools h2 {
+  margin: 20px 0 4px;
+}
+
+.tools button {
+  display: flex;
+  gap: 13px;
+  min-height: 68px;
+  align-items: center;
+  text-align: left;
+  background: var(--color-surface);
+  border-color: var(--color-border);
+  padding: 13px 15px;
+}
+
+.tools button span:first-child {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: #232b2e;
+  color: #c1dcdc;
+  flex: none;
+}
+
+.tools button > svg {
+  color: var(--color-text-subtle);
+  margin-left: auto;
+  flex: none;
+}
+
+.tools small {
+  display: block;
+  margin-top: 3px;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.note {
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--color-border);
+  padding-block: 18px;
+  gap: 10px;
+  margin-top: 18px;
+  color: var(--color-text-muted);
+}
+
+.note svg {
+  flex: none;
+  color: var(--color-success);
+}

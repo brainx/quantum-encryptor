@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   inspectEncryptedFile, verifyFile, type EncryptedFileInspection, type FileVerification,
   type Health, type InspectEncryptedFileOperation, type InspectKeyOperation, type VerifyFileOperation
 } from "../../api";
 import { isAbortError, safeOperationError } from "../../api/errors";
-import { ActionButton } from "../../components/ActionButton";
+import { ReviewForm } from "../../components/ReviewForm";
 import { FilePicker } from "../../components/FilePicker";
 import { Notice } from "../../components/Notice";
 import { PasswordField } from "../../components/PasswordField";
@@ -78,8 +78,7 @@ export function VerifyFileWorkflow({ health, inspectFile = inspectEncryptedFile,
 
   function resetResult() { setResult(null); setError(null); }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function submit() {
     if (!ready || busy || active.current || !file || !privateKey) return;
     const controller = new AbortController();
     active.current = controller;
@@ -111,8 +110,13 @@ export function VerifyFileWorkflow({ health, inspectFile = inspectEncryptedFile,
     <WorkflowLayout title="Inspect and verify a file" description="Read encrypted-file metadata, then authenticate the complete file using its matching private key."
       capability={capability} busy={busy || inspectingFile || keyInspection.loading}
       phase={deriveWorkflowPhase({ ready: Boolean(ready), complete: Boolean(result) })}>
-      {supported && <form className="verify-file-form" onSubmit={submit}>
-        <FilePicker id="verify-encrypted-file" label="Encrypted file" file={file} disabled={busy}
+      {supported && <ReviewForm
+        className="verify-file-form" operation="verification"
+        ready={Boolean(ready)} busy={busy} onConfirm={submit}
+        files={file ? [file] : []}
+        privateKey={privateKey}
+      >
+        <FilePicker kind="file" id="verify-encrypted-file" label="Encrypted file" file={file} disabled={busy}
           hint={`Supported encrypted file, up to ${formatBytes(health.maxEncryptedFileBytes)}`} error={fileError ?? undefined}
           onFile={(next) => { setFile(next); setPassword(""); resetResult(); }} />
         {inspectingFile && <p role="status">Inspecting encrypted file.</p>}
@@ -147,8 +151,7 @@ export function VerifyFileWorkflow({ health, inspectFile = inspectEncryptedFile,
         <PasswordField id="verify-private-password" label="Private key password" autoComplete="current-password"
           value={password} disabled={busy} onChange={(value) => { setPassword(value); resetResult(); }} />
         <p>Verification decrypts in the local service's memory and discards the plaintext. No decrypted file is returned or downloaded. Successful authentication does not identify the sender.</p>
-        <ActionButton type="submit" busy={busy} busyLabel="Verifying file" disabled={!ready}>Verify file</ActionButton>
-      </form>}
+      </ReviewForm>}
       {error && <Notice kind="error" title="Verification failed">{error}</Notice>}
       {result && <section aria-label="File verification result">
         <Notice kind="success" title="File authenticated">{result.bytesVerified.toLocaleString()} bytes authenticated.</Notice>

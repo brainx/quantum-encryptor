@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   encryptFile,
   type DownloadResult,
@@ -6,7 +6,8 @@ import {
   type Health,
   type InspectKeyOperation
 } from "../../api";
-import { ActionButton } from "../../components/ActionButton";
+import { ReviewForm } from "../../components/ReviewForm";
+import { FilePicker } from "../../components/FilePicker";
 import { Notice } from "../../components/Notice";
 import { RecipientFields } from "../../components/RecipientFields";
 import { WorkflowLayout } from "../../components/WorkflowLayout";
@@ -14,7 +15,7 @@ import { useRecipients } from "../../hooks/useRecipients";
 import { downloadBlob } from "../../lib/download";
 import { formatBytes } from "../../lib/format";
 import { deriveWorkflowPhase } from "../../lib/workflow";
-import { MAX_BATCH_FILES, useBatchEncryption, validateBatchFiles } from "./useBatchEncryption";
+import { batchEncryptedNames, MAX_BATCH_FILES, useBatchEncryption, validateBatchFiles } from "./useBatchEncryption";
 
 export type BatchEncryptWorkflowProps = {
   health: Health;
@@ -80,19 +81,7 @@ export function BatchEncryptWorkflow({
     setSelectionError(null);
   }
 
-  function selectFiles(event: ChangeEvent<HTMLInputElement>) {
-    const selectedFiles = Array.from(event.currentTarget.files ?? []);
-    event.currentTarget.value = "";
-    addFiles(selectedFiles);
-  }
-
-  function dropFiles(event: DragEvent<HTMLLabelElement>) {
-    event.preventDefault();
-    addFiles(Array.from(event.dataTransfer.files));
-  }
-
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function submit() {
     if (!canStart || !recipients.keys) return;
     setSelectionError(null);
     setCancelling(false);
@@ -136,36 +125,24 @@ export function BatchEncryptWorkflow({
       title="Encrypt multiple files"
     >
       {capability.available && (
-        <form className="batch-encryption-form" onSubmit={submit}>
-          <div className="file-picker-field">
-            <label
-              className={files.length ? "file-picker file-picker-selected" : "file-picker"}
-              htmlFor="batch-encrypt-files"
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={dropFiles}
-            >
-              <span className="file-picker-label">Files to encrypt</span>
-              <span className="file-picker-prompt">Choose files or drop them here</span>
-              <span className="file-picker-selection">
-                {files.length ? `${files.length} files · ${formatBytes(files.reduce((total, file) => total + file.size, 0))}` : "No files selected"}
-              </span>
-              <input
-                aria-label="Files to encrypt"
-                aria-describedby={`batch-file-limits${selectionError ? " batch-file-error" : ""}`}
-                aria-invalid={selectionError ? true : undefined}
-                className="file-picker-input"
-                disabled={locked}
-                id="batch-encrypt-files"
-                multiple
-                onChange={selectFiles}
-                type="file"
-              />
-            </label>
-            <p className="field-hint" id="batch-file-limits">
-              Up to {MAX_BATCH_FILES} files and {formatBytes(health.maxFileBytes)} total. Files are processed one at a time.
-            </p>
-            {selectionError && <p className="field-error" id="batch-file-error" role="alert">{selectionError}</p>}
-          </div>
+        <ReviewForm
+          className="batch-encryption-form" operation="encryption"
+          ready={canStart} busy={busy} onConfirm={submit}
+          files={files} batch hasResults={items.length > 0} outputs={batchEncryptedNames(files)}
+          recipients={recipients.rows}
+          version={recipients.multiple ? health.multiRecipientFormatVersion : health.formatVersion}
+        >
+          <FilePicker
+            kind="batch"
+            id="batch-encrypt-files"
+            feedbackId="batch-file"
+            label="Files to encrypt"
+            files={files}
+            onFiles={addFiles}
+            disabled={locked}
+            error={selectionError ?? undefined}
+            hint={`Up to ${MAX_BATCH_FILES} files and ${formatBytes(health.maxFileBytes)} total. Files are processed one at a time.`}
+          />
 
           {!items.length && files.length > 0 && (
             <ul aria-label="Selected files" className="batch-file-list">
@@ -189,7 +166,6 @@ export function BatchEncryptWorkflow({
 
           <RecipientFields id="batch-encrypt" recipients={recipients} disabled={locked} maxPemBytes={health.maxPemBytes} />
           {!locked && readinessReason && <p className="workflow-readiness-reason" role="status">{readinessReason}</p>}
-          {!items.length && <ActionButton busyLabel="Encrypting batch" disabled={!canStart} type="submit">Encrypt batch</ActionButton>}
           {busy && (
             <button
               disabled={cancelling}
@@ -197,7 +173,7 @@ export function BatchEncryptWorkflow({
               type="button"
             >{cancelling ? "Cancelling batch" : "Cancel batch"}</button>
           )}
-        </form>
+        </ReviewForm>
       )}
 
       {items.length > 0 && (

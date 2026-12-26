@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { inspectKey, type EncryptionKeys, type Health, type InspectKeyOperation, type KeyInspectResult, type RecipientKey } from "../api";
 import { recipientLimit } from "../api/client";
+import type { Contact } from "../features/recipients/book";
 import { isPublicKeyFingerprint, recipientFingerprintError } from "../lib/recipientFingerprint";
 
 type Recipient = {
   id: number;
   file: File | null;
   expected: string;
+  savedName?: string;
   inspection?: KeyInspectResult | null;
   selectionError?: string;
 };
@@ -15,7 +17,7 @@ function emptyRecipient(id: number): Recipient {
   return { id, file: null, expected: "" };
 }
 
-function keyError(row: Recipient, health: Health) {
+export function keyError(row: Pick<Recipient, "file" | "inspection" | "selectionError">, health: Health) {
   if (row.selectionError) return row.selectionError;
   if (!row.file) return null;
   if (row.file.size > health.maxPemBytes) return `This key file exceeds the ${health.maxPemBytes.toLocaleString()} byte limit.`;
@@ -96,19 +98,31 @@ export function useRecipients(health: Health, inspect: InspectKeyOperation = ins
   }
 
   function remove(id: number) {
-    setRecipients(current => current.length > 1 ? current.filter(row => row.id !== id) : current);
+    setRecipients(current => current.length > 1 ? current.filter(row => row.id !== id) : [emptyRecipient(0)]);
+    onChange?.();
+  }
+
+  // Only replace rows previously selected from the book. Never discard an
+  // independently entered fingerprint, even before its PEM is selected.
+  const manual = recipients.filter(row => !row.savedName && (row.file || row.expected.trim() || row.selectionError));
+  function chooseSaved(contacts: Contact[]) {
+    if (!supportsFingerprint || contacts.length + manual.length > limit || contacts.some(person => !person.verified)) return;
+    const saved = contacts.map(person => ({
+      id: nextId.current++, file: person.file, expected: person.fingerprint, savedName: person.name
+    }));
+    setRecipients(manual.length || saved.length ? [...manual, ...saved] : [emptyRecipient(0)]);
     onChange?.();
   }
 
   function setExpected(id: number, expected: string) {
-    setRecipients(current => current.map(row => row.id === id ? { ...row, expected } : row));
+    setRecipients(current => current.map(row => row.id === id && !row.savedName ? { ...row, expected } : row));
     onChange?.();
   }
 
   return {
     rows, limit, keys, multiple, exceedsBudget, supportsFingerprint, inspecting: Boolean(pending),
     expected: multiple ? undefined : rows[0].expected.trim() || undefined,
-    add, remove, select, setExpected,
+    add, remove, select, setExpected, chooseSaved, manual,
     reset: () => setRecipients([emptyRecipient(0)])
   };
 }

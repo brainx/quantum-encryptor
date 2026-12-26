@@ -9,15 +9,15 @@ A post-quantum cryptography tool for file encryption. New files combine ML-KEM-7
 <p align="center">
   <a href="docs/SCREENSHOTS.md">
     <img
-      src="docs/screenshots/custom-web-encrypt-workflow.png"
-      alt="Quantum Encryptor showing an expected recipient fingerprint matching the selected public key"
+      src="docs/screenshots/custom-web-address-book.png"
+      alt="Quantum Encryptor ready to review two verified recipients and the output filename"
       width="900"
     >
   </a>
 </p>
 
 <p align="center">
-  <strong>Local file encryption with recipient fingerprint checks, batch processing, and large-file jobs.</strong>
+  <strong>Local file encryption with recipient groups, fingerprint checks, and a review before each job.</strong>
 </p>
 
 ## Features
@@ -27,7 +27,8 @@ A post-quantum cryptography tool for file encryption. New files combine ML-KEM-7
 - **Password-Protected Keys**: Private keys are always encrypted with scrypt-derived AES-256-GCM keys
 - **Public-Key Fingerprints**: Full versioned SHA3-256 identifiers support independent public-key comparison
 - **Expected Recipient Checks**: Optionally require an independently obtained fingerprint before single-file, batch, large-file, or CLI encryption; the backend rejects a different public key
-- **User-Friendly Interface**: Custom local web UI with progressive technical details and a Python ASGI API
+- **File review** shows the selected files, output names and recipient fingerprints or private-key filename before you confirm
+- **Recipient address book** lets you reuse public keys and groups in one tab after checking fingerprints with their owners
 - **Multi-recipient encryption** lets up to 16 recipients open the same encrypted file independently
 - **Batch encryption** processes up to 25 files for the same recipients with per-file results, cancellation, and explicit downloads
 - **Batch Decryption**: Restore up to 25 encrypted files with one private key and password, retaining successful results when another file fails
@@ -134,18 +135,12 @@ See [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md) for the dedicated screenshot page
 
    The switch must be set to exactly `1` for both processes; any other value leaves the Vite authority and proxy disabled.
 
-2. Open the web interface in your browser. Choose the intent that matches your task:
-   - **Encrypt** protects one file for one or more recipients.
-   - **Batch encrypt** protects multiple files for the same recipients, with separate downloads.
-   - **Decrypt**: recover a file with the matching encrypted private key and password.
-   - **Batch decrypt**: recover several files with the same private key and download each successful result.
-   - **Verify file**: inspect a container, then authenticate it using its private key without a plaintext download.
-   - **Generate keys**: create a new public key and password-protected private key.
-   - **Change password**: create an updated encrypted copy of an existing private key.
-   - **Recover public key**: restore a lost public PEM and optionally check an existing public key against the private key.
-   - **Inspect key**: check supported key metadata without exposing key material.
+2. Open the local web interface. On a narrow screen, open the navigation menu first.
+   - **Encrypt**, **Decrypt** and **Verify** each offer **Single**, **Batch** (up to 25 files) and **Large file** (one file up to 1 GiB).
+   - **My keys** lets you generate a key pair, inspect a key, recover a public key or change a private-key password.
+   - **Recipients** lets you [check public keys and create groups](#recipient-address-book) for reuse in this tab.
 
-   Each workflow starts with plain-language guidance. Expand **Technical details** only when you need suite, format, or key-policy information.
+3. For file operations, select the files and keys, then choose **Review encryption**, **Review decryption** or **Review verification**. Check the filenames and every recipient fingerprint or the private-key filename. Use **Edit selection** to go back, or confirm to start. The local service may already have inspected the selected keys or encrypted file before review.
 
 ### Local-only interface privacy
 
@@ -157,17 +152,28 @@ The web app keeps its generated-result references in the current tab's in-memory
 
 ### Public-key fingerprints
 
-Successful key generation and validated public-key inspection return a complete fingerprint in the form `QE1-SHA3-256:<64 lowercase hexadecimal characters>`. The Generate workflow shows the fingerprint for the new pair, Inspect key shows it for a validated public key, and Encrypt shows the recipient fingerprint before encryption. Compare the entire value with the key owner over an independently authenticated channel, separate from the channel that delivered the key.
+Successful key generation and validated public-key inspection return a complete fingerprint in the form `QE1-SHA3-256:<64 lowercase hexadecimal characters>`. Under **My keys**, **Generate keys** shows the fingerprint for a new pair and **Inspect key** shows it for a validated public key. **Encrypt** shows each recipient's fingerprint before encryption. Compare the entire value with the key owner over an independently authenticated channel, separate from the channel that delivered the key.
 
-To enforce that comparison, paste the independently obtained value into **Expected recipient fingerprint (optional)** in Encrypt, Batch encrypt, or Large files. A malformed or different value blocks submission, and the backend checks it again against the actual key before encryption. Changing the selected public key keeps your expectation so a substitution cannot silently clear the check. Leaving the field empty preserves ordinary encryption. This feature requires an engine advertising recipient-fingerprint support; a supplied expectation cannot be used with an older engine.
+For a public key you select directly in any **Encrypt** mode, paste the independently obtained value into **Expected recipient fingerprint (optional)**. A malformed or different value blocks submission. The local service checks the supplied fingerprint against the actual key before encryption. Changing the selected key file keeps your expectation. With multiple recipients, the app fills any missing expectations from key inspection when submitting the request. This catches changes after inspection but cannot replace an independent comparison. Expected fingerprints and address book selection require a local service that supports fingerprint checks.
 
 For the CLI, add `--expected-recipient-fingerprint "$RECIPIENT_FINGERPRINT"` to `encrypt`, where `RECIPIENT_FINGERPRINT` contains the independently obtained complete value. A malformed or mismatching expectation fails before creating an output or replacing an existing destination.
 
 A matching fingerprint identifies the same validated algorithm label and canonical public-key bytes. It does not prove the owner's identity or control of the private key, certify that the key is trustworthy, or protect a comparison performed through the same compromised channel. Fingerprints are public identifiers and do not change the PEM or encrypted-file formats. Metadata-only inspection of an encrypted private key omits the fingerprint because deriving it requires an authenticated password unlock.
 
+### Recipient address book
+
+The address book keeps public keys, names, verification choices and groups in memory in the current tab. **Keep the original public PEM files.** The app does not save the address book across reloads or tab closures, even when large-file refresh recovery is enabled.
+
+1. Open **Recipients → People → Add key**. Select a public PEM file and enter a display name. If your browser supports QR decoding, **QR image** also accepts a PNG or JPEG containing one QR code with the full public PEM. The app reads the image locally without requesting camera access or opening links.
+2. Compare the full fingerprint with the owner over a separate trusted channel, such as a call to a known number. Confirm the comparison and choose **Save recipient**. If you save without checking, the entry stays unavailable for selection. Open it later, complete the check and choose **Mark as verified**.
+3. To reuse a set of people, choose **Groups → New group**, give it a name, select verified members and choose **Save group**.
+4. In any **Encrypt** mode, open **Address book**, choose people or groups and select **Use selection**. The app keeps manually selected keys and checks each saved key against the fingerprint you confirmed. Review the final list before encrypting.
+
+**Verified** records your own comparison. If a recipient changes keys, open their entry under **Recipients** and choose **Replace key**. Compare the new fingerprint with the owner before choosing **Accept replacement**. This updates their key in every group in this tab.
+
 ### Sharing a file with multiple recipients
 
-In **Encrypt**, **Batch encrypt**, or the encryption mode of **Large files**, select multiple public PEM files together or choose [**Add recipient**](docs/SCREENSHOTS.md#multiple-recipients). Check each full fingerprint with its owner over a separate trusted channel. The app checks that the uploaded keys still match the selected fingerprints. It cannot confirm who owns a key for you.
+Each recipient generates a key pair, keeps their private key and password, and sends you only their public PEM. Confirm each fingerprint with its owner over a separate trusted channel. In **Encrypt**, choose a group from **Address book**, select multiple public PEM files together or choose [**Add recipient**](docs/SCREENSHOTS.md#multiple-recipients). Review the list, encrypt and send the same downloaded file to everyone. The app does not distribute keys or files.
 
 Each recipient can open the same `.pqc` file with their own private key and password. **Include your own public key if you need access.** Everyone gets the whole file. Removing someone from a future encryption cannot revoke their access to an existing copy.
 
@@ -219,33 +225,30 @@ Do not treat the browser smoke test as proof that the native cryptographic backe
 
 ### Key Generation
 
-1. Select "Generate keys" from the workflow navigation
-2. Enter and confirm a strong private-key password
-3. Save both files from the current tab before clearing the result or leaving the page
-4. Share your public key and its complete fingerprint through independently authenticated channels
+1. Choose **My keys → Generate keys**.
+2. Enter and confirm a strong private-key password, then choose **Generate key pair**.
+3. Download both files before clearing the result or leaving the page.
+4. Share your public key and confirm its complete fingerprint through a separate trusted channel.
 
 ### File Encryption
 
-1. Select "Encrypt" from the workflow navigation
-2. Upload the file you want to encrypt
-3. Select each recipient's public key (.pem file)
-4. Obtain each complete fingerprint over an independently authenticated channel and optionally paste it into the corresponding **Expected recipient fingerprint** field to enforce a match
-5. Specify the output filename
-6. Download the encrypted file
+1. Choose **Encrypt → Single** and select the file to protect.
+2. Choose recipients from the [address book](#recipient-address-book) or select their public PEM files and [check their fingerprints](#public-key-fingerprints).
+3. Keep or change the output filename and choose **Review encryption**.
+4. Check the output name and every recipient, then choose **Encrypt file**. On success, the browser starts downloading the encrypted file.
 
 ### File Decryption
 
-1. Select "Decrypt" from the workflow navigation
-2. Upload the encrypted file (.pqc file)
-3. Upload your private key (.pem file)
-4. Enter your private-key password
-5. Download the decrypted file
+1. Choose **Decrypt → Single** and select the encrypted `.pqc` file.
+2. Select your encrypted private PEM file and enter its password.
+3. Keep or change the output filename and choose **Review decryption**.
+4. Check the filenames and choose **Decrypt file**. On success, the browser starts downloading the plaintext.
 
 ### Batch Encryption
 
-1. Choose **Batch encrypt** and select or drop up to 25 files. Their combined plaintext size must fit the displayed file limit (100 MiB by default).
-2. Select all recipient public keys. Optionally enter their independently obtained fingerprints to require a match for every file in the batch.
-3. Choose **Encrypt batch**. Files run one at a time, with separate progress and error states. A failed file does not discard successful results or automatically retry the failed request.
+1. Choose **Encrypt → Batch** and select or drop up to 25 files. Their combined plaintext size must fit the displayed file limit (100 MiB by default).
+2. Choose **Address book** or select public PEM files and check their fingerprints. Every recipient can open every file in the batch.
+3. Choose **Review encryption**, check the files and recipients, then choose **Encrypt batch**. Files run one at a time, with separate progress and error states. A failed file does not discard successful results or automatically retry the failed request.
 4. Download each completed result. Batch output names retain the original extension, such as `report.pdf.pqc`; duplicate names receive a numeric suffix.
 5. Choose **Clear batch** when finished. Results live only in the current tab; there is no persistent batch history or server-side recovery.
 
@@ -253,7 +256,7 @@ Do not treat the browser smoke test as proof that the native cryptographic backe
 
 ### Batch Decryption
 
-Choose **Batch decrypt**, select up to 25 encrypted files within the displayed combined-size limit, and supply the encrypted private key and its password. The key's metadata is inspected before starting; its match to each file is verified only during authenticated decryption. Compatible legacy decryption keys remain supported.
+Choose **Decrypt → Batch**, select up to 25 encrypted files within the displayed combined-size limit, and supply the encrypted private key and its password. Choose **Review decryption**, check the list, then choose **Decrypt batch**. The app inspects key metadata before starting. Only authenticated decryption confirms a match to each file. Compatible legacy decryption keys remain supported.
 
 Files are processed sequentially. A corrupt file or a file for another recipient shows its own error while successful results remain available. Download each result explicitly, then choose **Clear batch** to release the tab's plaintext references. Downloads can be retried without decrypting again. The password field is cleared when the batch starts; the active operation retains the password until it finishes or cancellation settles. Cancellation stops queued files and aborts the active browser request, but native work already running may still finish.
 
@@ -261,7 +264,7 @@ Decrypted files are sensitive plaintext. The app warns before navigating away wh
 
 ### Change a Private-Key Password
 
-1. Choose **Change password** and upload your encrypted private PEM key.
+1. Choose **My keys → Change password** and upload your encrypted private PEM key.
 2. Enter its current password, then enter and confirm a different new password that meets the displayed policy.
 3. Choose **Change key password** and download the updated encrypted private key. The displayed public-key fingerprint identifies the same key pair; existing ciphertext and the public key remain compatible.
 4. Test the downloaded key with the new password before replacing any original copies. Choose **Clear updated key** to release the result from the tab.
@@ -272,13 +275,13 @@ The local API exposes `POST /api/keys/change-password` with multipart fields `pr
 
 ### Public-Key Recovery and Pair Checking
 
-Choose **Recover public key**, upload the encrypted private PEM, and enter its password. Optionally select a public PEM to compare. Recovery authenticates the private-key envelope, reconstructs its embedded or derived public key, and offers an explicit public-key download. The exact algorithm label and canonical public-key bytes are preserved, including compatible legacy key formats. A comparison reports whether both keys represent the same algorithm and public material; it does not certify their owner's identity. Compare the displayed fingerprint through a trusted channel when sharing the recovered key.
+Choose **My keys → Recover public key**, upload the encrypted private PEM, and enter its password. Optionally select a public PEM to compare. Recovery authenticates the private-key envelope, reconstructs its embedded or derived public key, and offers an explicit public-key download. The exact algorithm label and canonical public-key bytes are preserved, including compatible legacy key formats. A comparison reports whether both keys represent the same algorithm and public material. It does not certify their owner's identity. Compare the displayed fingerprint through a trusted channel when sharing the recovered key.
 
 Recovery does not require the native post-quantum backend, change the private key, or recover a forgotten password. The password field is cleared when the request starts. `POST /api/keys/recover-public` accepts multipart `private_key`, `password`, and optional `public_key`; it returns `publicPem`, `publicFilename`, `kem`, `publicKeyFingerprint`, and `matchesSuppliedPublicKey` (`null` when no comparison was requested). Health advertises `supportsPublicKeyRecovery`.
 
 ### Encrypted-File Inspection and Verification
 
-Choose **Verify file** and select an encrypted file. Inspection reads its format version, algorithm, and container sizes without a private key or native backend. These values remain unauthenticated until verification succeeds. To verify, select the matching encrypted private PEM, enter its password, and choose **Verify file**. Success reports the authenticated byte count and recipient fingerprint; corruption, a different key, or an incorrect password produces an error. Empty files are valid. Changing an input clears the previous result.
+Choose **Verify → Single** and select an encrypted file. Inspection reads its format version, algorithm, and container sizes without a private key or native backend. These values remain unauthenticated until verification succeeds. To verify, select the matching encrypted private PEM, enter its password, choose **Review verification** and confirm with **Verify file**. Success reports the authenticated byte count and recipient fingerprint. Corruption, a different key or an incorrect password produces an error. Empty files are valid. Changing an input clears the previous result.
 
 Verification requires the native backend and decrypts the bounded file in local service memory before discarding plaintext references. It returns no plaintext to the browser and initiates no download. It does not identify the sender or guarantee secure erasure of process memory. The password field is cleared when the request starts. Leaving the workflow aborts the browser request, although work already running in the local service may finish.
 
@@ -288,7 +291,7 @@ These endpoints follow the existing local API authentication, exact-origin, no-s
 
 ### Batch Verification
 
-Choose **Batch verify**, select up to 25 encrypted files within the displayed combined-size limit, then supply one encrypted private key and its password. **Verify batch** authenticates files sequentially without returning plaintext. Each file receives its own result; a damaged file or one encrypted for another key does not discard successful checks or automatically retry a request. The password field clears when the batch starts.
+Choose **Verify → Batch**, select up to 25 encrypted files within the displayed combined-size limit, then supply one encrypted private key and its password. Choose **Review verification**, check the filenames and choose **Verify batch**. The service authenticates files sequentially without returning plaintext. Each file receives its own result. A damaged file or one encrypted for another key does not discard successful checks or automatically retry a request. The password field clears when the batch starts.
 
 **Cancel batch** stops queued files and aborts the active browser request; native work already running may still finish. Once requests settle, **Download verification report** exports the successful, failed, and cancelled results as JSON. The report includes filenames, sizes, and authenticated metadata for successful files. It contains no file contents, keys, or passwords, but filenames and recipient fingerprints may still be sensitive. Reports are unsigned local records, not portable proofs of authenticity or sender identity. There is no saved history: download the report or choose **Clear batch** before leaving.
 
@@ -315,7 +318,7 @@ The implementation uses a strict, uncompressed ZIP profile inside the unchanged 
 
 ## Large files
 
-Choose **Large files** in the web app to encrypt, decrypt, or verify one file up to 1 GiB. Select the operation, file, and appropriate PEM key. The app shows upload and processing progress, clears the password field when you start, and waits for an explicit **Download result** action. Downloads stream directly from the local service; the browser app does not retain a full result blob. Verification returns an authentication report without a plaintext download.
+Choose **Encrypt**, **Decrypt** or **Verify**, then **Large file** for one file up to 1 GiB. Select the file and recipients for encryption, or the encrypted file, private key and password for decryption or verification. Review the selection and confirm the operation. The app shows upload and processing progress and clears the password field when you start. For encryption and decryption, choose **Download result** to stream the output from the local service. Verification returns an authentication report without a plaintext download.
 
 One large-file job can be retained at a time. **Cancel operation** requests cancellation; wait for cleanup to finish before choosing **Clear temporary files**. Completed results remain downloadable until cleared or until the 15-minute deadline measured from reservation. Expiry also cancels unfinished jobs. Closing or losing the tab may leave a job until automatic expiry. Temporary files use private, automatically removed storage; decrypted results occupy disk until cleared or expired, including after a download. Allow roughly three times the selected file size plus a small reserve in the system temporary directory. Deleting files is not secure erasure.
 
@@ -399,7 +402,7 @@ The CLI prints JSON only and never includes plaintext, private keys, passwords, 
 - Public-key fingerprints cover the exact algorithm label and canonically validated public-key bytes. Compare the complete value over an independently authenticated channel; a fingerprint is not a certificate, signature, or proof of key ownership
 - Encrypted private-key metadata never claims a fingerprint before password authentication. The CLI derives the corresponding public fingerprint only after a successful opt-in unlock and canonical private-key validation
 - PEM/key reads are capped at 128 KiB before parsing; POSIX workspace inputs use descriptor-anchored, no-follow reads, and reads remain bounded even if a file changes during the operation
-- The web UI enforces a 100 MiB plaintext processing limit because files are handled in memory; encrypted containers allow bounded header and authentication overhead above that plaintext limit
+- **Single** and **Batch** process up to 100 MiB of plaintext in memory by default, with additional space for encrypted container overhead. **Large file** uses temporary disk storage and supports up to 1 GiB
 - State-changing local web API requests require a per-process API token. Browser cookie requests require an exact allowed `Origin` that equals the direct `Host`; clients without an `Origin` header must send `X-Quantum-Encryptor-Token`, and an invalid header never falls back to the cookie. `GET /api/health` issues the cookie only for an allowed direct `Host` and, when present, a matching `Origin`; forwarding headers are not trusted
 - Generated-key cache and leave-page guards reduce accidental retention or loss but do not protect against developer tools, browser extensions, or malicious local software. Browser and operating-system settings determine downloaded private-key file permissions; the web app cannot guarantee POSIX mode `0600`.
 - The local agent CLI accepts only workspace-relative paths, returns machine-readable JSON without secret material, and writes private keys plus decrypted outputs with owner-only permissions on POSIX systems; non-overwrite output creation uses exclusive file creation
@@ -417,6 +420,8 @@ The CLI prints JSON only and never includes plaintext, private keys, passwords, 
 - `api_app.py` serves the local API and web UI. `api_uploads.py` bounds multipart input and `api_recipients.py` validates recipient keys for uploads and jobs
 - `pqc_agent_cli.py` handles command parsing and JSON output for the operations in `pqc_agent_tools.py`
 - `web/src/app/` separates engine status, navigation warnings and the active workflow
+- `web/src/components/ReviewForm.tsx` shows the files and keys for confirmation across all file modes
+- `web/src/features/recipients/` manages the current tab's address book, public-key checks and group selection
 - `web/src/components/RecipientFields.tsx` and `web/src/hooks/useRecipients.ts` share key selection and fingerprint checks across encryption screens
 - `package.json` / `vite.config.ts` - Frontend build configuration
 - `ui_helpers.py` - UI-safe filename helpers

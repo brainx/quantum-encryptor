@@ -121,8 +121,19 @@ async function downloadFromButton(page, name, destination) {
   return saveDownload(await downloadPromise, destination);
 }
 
+async function openWorkflow(page, name, mode) {
+  const nav = page.getByRole("navigation", { name: "Workflows", exact: true });
+  await nav.getByRole("button", { name, exact: true }).click();
+  if (mode) await page.getByRole("main").getByRole("button", { name: mode, exact: true }).click();
+}
+
+async function openKeyTool(page, name) {
+  await openWorkflow(page, "My keys");
+  await page.getByRole("main").getByRole("button", { name, exact: true }).click();
+}
+
 async function decryptFromUi(page, encryptedPath, privateKeyPath, decryptedPath, privateKeyPassword = password) {
-  await page.getByRole("button", { name: "Decrypt", exact: true }).click();
+  await openWorkflow(page, "Decrypt");
   await page.getByRole("heading", { name: "Decrypt a file" }).waitFor();
   await page.getByLabel("Encrypted file").setInputFiles(encryptedPath);
   await page.getByLabel("Private key", { exact: true }).setInputFiles(privateKeyPath);
@@ -130,6 +141,7 @@ async function decryptFromUi(page, encryptedPath, privateKeyPath, decryptedPath,
     .getByText("Supported encrypted private key; match not yet verified", { exact: true })
     .waitFor({ state: "visible" });
   await page.getByLabel("Private key password", { exact: true }).fill(privateKeyPassword);
+  await page.getByRole("button", { name: "Review decryption", exact: true }).click();
   const decryptedDownload = page.waitForEvent("download");
   await page.getByRole("button", { name: "Decrypt file" }).click();
   await saveDownload(await decryptedDownload, decryptedPath);
@@ -137,7 +149,7 @@ async function decryptFromUi(page, encryptedPath, privateKeyPath, decryptedPath,
 }
 
 async function generatePair(page, publicKeyPath, privateKeyPath) {
-  await page.getByRole("button", { name: "Generate keys" }).click();
+  await openKeyTool(page, "Generate keys");
   await page.getByRole("heading", { name: "Generate keys" }).waitFor();
   await page.getByLabel("Private key password", { exact: true }).fill(password);
   await page.getByLabel("Confirm private key password").fill(password);
@@ -162,13 +174,13 @@ async function runMultiRecipientRoundTrip(page, directory, inputPath, publicKeyP
   const secondFingerprint = await generatePair(page, secondPublic, secondPrivate);
   assert.notEqual(fingerprint, secondFingerprint);
 
-  await page.getByRole("button", { name: "Encrypt", exact: true }).click();
+  await openWorkflow(page, "Encrypt");
   await page.getByLabel("File to encrypt").setInputFiles(inputPath);
   await page.getByLabel("Recipient public key", { exact: true }).setInputFiles(publicKeyPath);
   await page.getByText("Compatible public key", { exact: true }).waitFor();
-  await selectExpectedRecipient(page, fingerprint, "Encrypt file");
-  await page.getByRole("button", { name: "Add recipient" }).click();
-  assert.equal(await page.getByRole("button", { name: "Encrypt file", exact: true }).isEnabled(), false);
+  await selectExpectedRecipient(page, fingerprint, "Review encryption");
+  await page.getByRole("button", { name: "Add recipient", exact: true }).click();
+  assert.equal(await page.getByRole("button", { name: "Review encryption", exact: true }).isEnabled(), false);
   await page.getByLabel("Recipient 2 public key", { exact: true }).setInputFiles(secondPublic);
   await page.getByLabel("Expected recipient 2 fingerprint (optional)", { exact: true }).fill(secondFingerprint);
   await page.getByText("Expected fingerprint matches the selected public key.", { exact: true }).nth(1).waitFor();
@@ -178,13 +190,42 @@ async function runMultiRecipientRoundTrip(page, directory, inputPath, publicKeyP
   assert.equal(await page.locator(".recipient-fingerprint-input").evaluateAll((fields) =>
     fields.length === 2 && fields.every(field => field.scrollHeight <= field.clientHeight)
   ), true, "Both fingerprints should fit in their fields on mobile.");
+  // Reuse both independently generated keys through the tab-only address book.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openWorkflow(page, "Recipients");
+  for (const [name, pem, id] of [["Alex Morgan", publicKeyPath, fingerprint], ["Maya Chen", secondPublic, secondFingerprint]]) {
+    await page.getByRole("button", { name: "Add key" }).click();
+    await page.getByLabel("Public PEM file", { exact: true }).setInputFiles(pem);
+    await page.getByText(id, { exact: true }).waitFor();
+    await page.getByLabel("Display name").fill(name);
+    await page.getByRole("checkbox", { name: "I checked this fingerprint with its owner." }).check();
+    await page.getByRole("button", { name: "Save recipient" }).click();
+  }
+  await page.getByRole("button", { name: "Groups", exact: true }).click();
+  await page.getByRole("button", { name: "New group" }).click();
+  await page.getByLabel("Group name").fill("Project team");
+  await page.getByLabel("Select Alex Morgan").check();
+  await page.getByLabel("Select Maya Chen").check();
+  await page.getByRole("button", { name: "Save group" }).click();
+  await openWorkflow(page, "Encrypt");
+  await page.getByLabel("File to encrypt").setInputFiles(inputPath);
+  await page.getByRole("button", { name: "Address book" }).click();
+  await page.getByRole("button", { name: "Groups", exact: true }).click();
+  await page.getByRole("button", { name: /Project team/ }).click();
+  await page.getByRole("button", { name: "Use selection" }).click();
+  await page.getByRole("button", { name: "Review encryption", exact: true }).waitFor();
+  await page.getByText("Verified", { exact: true }).nth(1).waitFor();
+  await capture(page, "custom-web-address-book.png");
+  await page.setViewportSize({ width: 390, height: 844 });
   const encrypted = path.join(directory, "shared.pqc");
+  await page.getByRole("button", { name: "Review encryption", exact: true }).click();
+  await capture(page, "custom-web-mobile-review.png");
   await downloadFromButton(page, "Encrypt file", encrypted);
   assert.equal((await readFile(encrypted)).readUInt16BE(6), 5);
   await page.setViewportSize({ width: 1440, height: 900 });
 
   for (const [index, key] of [privateKeyPath, secondPrivate].entries()) {
-    if (index) await page.getByRole("button", { name: "Inspect key", exact: true }).click();
+    if (index) await openKeyTool(page, "Inspect key");
     const restored = path.join(directory, `shared-${index}.txt`);
     await decryptFromUi(page, encrypted, key, restored);
     assert.deepEqual(await readFile(restored), inputBytes, "Each recipient must recover the original bytes.");
@@ -205,14 +246,15 @@ async function runBatchRoundTrips(page, temporaryDirectory, publicKeyPath, priva
   const recordDownload = (download) => downloads.push(download);
   page.on("download", recordDownload);
   try {
-    await page.getByRole("button", { name: "Batch encrypt", exact: true }).click();
+    await openWorkflow(page, "Encrypt", "Batch");
     await page.getByRole("heading", { name: "Encrypt multiple files" }).waitFor();
     await page.getByLabel("Files to encrypt", { exact: true }).setInputFiles(
       inputs.map((input) => path.join(temporaryDirectory, input.filename))
     );
     await page.getByLabel("Recipient public key", { exact: true }).setInputFiles(publicKeyPath);
     await page.getByText("Compatible public key", { exact: true }).waitFor({ state: "visible" });
-    await selectExpectedRecipient(page, fingerprint, "Encrypt batch");
+    await selectExpectedRecipient(page, fingerprint, "Review encryption");
+    await page.getByRole("button", { name: "Review encryption", exact: true }).click();
     await page.getByRole("button", { name: "Encrypt batch", exact: true }).click();
 
     const results = page.getByRole("list", { name: "File encryption results" });
@@ -227,13 +269,14 @@ async function runBatchRoundTrips(page, temporaryDirectory, publicKeyPath, priva
       assert.equal(downloads.length, index + 1, "Each batch download button must download exactly one result.");
     }
 
-    await page.getByRole("button", { name: "Batch decrypt", exact: true }).click();
+    await openWorkflow(page, "Decrypt", "Batch");
     await page.getByRole("heading", { name: "Decrypt multiple files", exact: true }).waitFor();
     await page.getByLabel("Files to decrypt", { exact: true }).setInputFiles(
       inputs.map((input) => path.join(temporaryDirectory, `${input.filename}.pqc`))
     );
     await page.getByLabel("Private key", { exact: true }).setInputFiles(privateKeyPath);
     await page.getByLabel("Private key password", { exact: true }).fill(password);
+    await page.getByRole("button", { name: "Review decryption", exact: true }).click();
     await page.getByRole("button", { name: "Decrypt batch", exact: true }).click();
 
     const decryptedResults = page.getByRole("list", { name: "File decryption results", exact: true });
@@ -263,7 +306,7 @@ async function runPasswordChange(page, temporaryDirectory, privateKeyPath, encry
   const recordDownload = (download) => downloads.push(download);
   page.on("download", recordDownload);
   try {
-    await page.getByRole("button", { name: "Change password", exact: true }).click();
+    await openKeyTool(page, "Change password");
     await page.getByRole("heading", { name: "Change private key password", exact: true }).waitFor();
     await page.getByLabel("Private key", { exact: true }).setInputFiles(privateKeyPath);
     await page.getByLabel("Current password", { exact: true }).fill(password);
@@ -287,6 +330,7 @@ async function runPasswordChange(page, temporaryDirectory, privateKeyPath, encry
   page.on("download", recordDownload);
   try {
     await page.getByLabel("Private key password", { exact: true }).fill(password);
+    await page.getByRole("button", { name: "Review decryption", exact: true }).click();
     await page.getByRole("button", { name: "Decrypt file", exact: true }).click();
     await page.getByText("The file could not be authenticated. Check the encrypted file, private key, and password.", { exact: true })
       .waitFor({ state: "visible" });
@@ -302,8 +346,7 @@ async function runPublicKeyRecovery(page, temporaryDirectory, publicKeyPath, pri
   const recordDownload = (download) => downloads.push(download);
   page.on("download", recordDownload);
   try {
-    await page.getByRole("navigation", { name: "Workflows", exact: true })
-      .getByRole("button", { name: "Recover public key", exact: true }).click();
+    await openKeyTool(page, "Recover public key");
     await page.getByRole("heading", { name: "Recover public key", exact: true }).waitFor();
     await page.getByLabel("Private key", { exact: true }).setInputFiles(privateKeyPath);
     await page.getByLabel("Private key password", { exact: true }).fill(password);
@@ -336,8 +379,7 @@ async function runFileVerification(page, temporaryDirectory, privateKeyPath, enc
   );
   page.on("download", recordDownload);
   try {
-    await page.getByRole("navigation", { name: "Workflows", exact: true })
-      .getByRole("button", { name: "Verify file", exact: true }).click();
+    await openWorkflow(page, "Verify");
     await page.getByRole("heading", { name: "Inspect and verify a file", exact: true }).waitFor();
     const inspectionResponse = apiResponse("/api/files/inspect");
     await page.getByLabel("Encrypted file", { exact: true }).setInputFiles(encryptedPath);
@@ -347,6 +389,7 @@ async function runFileVerification(page, temporaryDirectory, privateKeyPath, enc
     assert.equal(inspection.metadata.totalBytes, encryptedBytes.length);
     await page.getByLabel("Private key", { exact: true }).setInputFiles(privateKeyPath);
     await page.getByLabel("Private key password", { exact: true }).fill(password);
+    await page.getByRole("button", { name: "Review verification", exact: true }).click();
     const verificationResponse = apiResponse("/api/files/verify");
     await page.getByRole("main").getByRole("button", { name: "Verify file", exact: true }).click();
     const verification = await (await verificationResponse).json();
@@ -367,6 +410,7 @@ async function runFileVerification(page, temporaryDirectory, privateKeyPath, enc
     assert.equal(tamperedInspection.ok, true, "Ciphertext tampering must still allow structural metadata inspection.");
     assert.equal(tamperedInspection.authenticated, false);
     await page.getByLabel("Private key password", { exact: true }).fill(password);
+    await page.getByRole("button", { name: "Review verification", exact: true }).click();
     const rejectedVerificationResponse = apiResponse("/api/files/verify");
     await page.getByRole("main").getByRole("button", { name: "Verify file", exact: true }).click();
     const rejectedResponse = await rejectedVerificationResponse;
@@ -402,11 +446,13 @@ async function runBatchVerification(page, temporaryDirectory, privateKeyPath, en
   page.on("request", onRequest);
   try {
     checkStage = "batch verification: selection and submission";
-    await page.getByRole("navigation", { name: "Workflows", exact: true }).getByRole("button", { name: "Batch verify", exact: true }).click();
+    await openWorkflow(page, "Verify", "Batch");
     await page.getByRole("heading", { name: "Verify multiple files", exact: true }).waitFor();
     await page.getByLabel("Files to verify", { exact: true }).setInputFiles([encryptedPath, tamperedPath, finalPath]);
     await page.getByLabel("Private key", { exact: true }).setInputFiles(privateKeyPath);
     await page.getByLabel("Private key password", { exact: true }).fill(password);
+    await page.getByRole("button", { name: "Review verification", exact: true }).click();
+    assert.equal(requests.length, 0, "Review must not submit verification requests.");
     await page.getByRole("button", { name: "Verify batch", exact: true }).click();
     checkStage = "batch verification: completed results";
     await page.getByText("3 of 3 files processed · 2 authenticated · 1 failed · 0 cancelled", { exact: true }).waitFor();
@@ -524,22 +570,23 @@ async function runLargeFileRoundTrip(page, temporaryDirectory, publicKeyPath, pr
   page.context().on("response", onResponse);
   page.on("dialog", onDialog);
   try {
-    await page.getByRole("navigation", { name: "Workflows", exact: true }).getByRole("button", { name: "Large files", exact: true }).click();
+    await openWorkflow(page, "Encrypt", "Large file");
     await page.getByRole("heading", { name: "Large files", exact: true }).waitFor();
     assert.equal(await recoveryChoice.isChecked(), false, "Recovery must default to off.");
     await assertRecoveryStorage(page, null);
     await recoveryChoice.check();
     await page.getByLabel("File to encrypt", { exact: true }).setInputFiles(inputPath);
     await page.getByLabel("Recipient public key", { exact: true }).setInputFiles(publicKeyPath);
-    await selectExpectedRecipient(page, fingerprint, "Encrypt large file");
+    await selectExpectedRecipient(page, fingerprint, "Review encryption");
+    await page.getByRole("button", { name: "Review encryption", exact: true }).click();
     await page.getByRole("button", { name: "Encrypt large file", exact: true }).click();
     await resultButton.waitFor();
     const encryptedJobId = await readJobId();
     await reloadLargeFileJob(page, encryptedJobId, "encrypt", resultButton);
-    await page.getByRole("navigation", { name: "Workflows", exact: true }).getByRole("button", { name: "Inspect key", exact: true }).click();
+    await openKeyTool(page, "Inspect key");
     await page.getByRole("heading", { name: "Inspect a key", exact: true }).waitFor();
     await assertRecoveryStorage(page, encryptedJobId);
-    await page.getByRole("navigation", { name: "Workflows", exact: true }).getByRole("button", { name: "Large files", exact: true }).click();
+    await openWorkflow(page, "Encrypt", "Large file");
     await resultButton.waitFor();
     await assertRecoveryStorage(page, encryptedJobId);
     await capture(page, "custom-web-large-file-result.png");
@@ -556,6 +603,7 @@ async function runLargeFileRoundTrip(page, temporaryDirectory, publicKeyPath, pr
     const acceptedDecryption = page.waitForResponse((response) =>
       /\/api\/jobs\/[0-9a-f]{32}\/start$/.test(new URL(response.url()).pathname) && response.request().method() === "POST"
     );
+    await page.getByRole("button", { name: "Review decryption", exact: true }).click();
     await page.getByRole("button", { name: "Decrypt large file", exact: true }).click();
     assert.equal(await page.getByLabel("Private key password", { exact: true }).inputValue(), "");
     const acceptedResponse = await acceptedDecryption;
@@ -576,6 +624,7 @@ async function runLargeFileRoundTrip(page, temporaryDirectory, publicKeyPath, pr
     await page.getByLabel("Encrypted file", { exact: true }).setInputFiles(encryptedPath);
     await page.getByLabel("Private key", { exact: true }).setInputFiles(privateKeyPath);
     await page.getByLabel("Private key password", { exact: true }).fill(password);
+    await page.getByRole("button", { name: "Review verification", exact: true }).click();
     await page.getByRole("button", { name: "Verify large file", exact: true }).click();
     const verifiedResult = page.getByText("File authenticated", { exact: true });
     await verifiedResult.waitFor();
@@ -659,13 +708,14 @@ async function run() {
     const fingerprint = await generatePair(page, publicKeyPath, privateKeyPath);
     await checkServerRecipientGuard(page, publicKeyPath, fingerprint);
 
-    await page.getByRole("button", { name: "Encrypt" }).first().click();
+    await openWorkflow(page, "Encrypt");
     await page.getByRole("heading", { name: "Encrypt a file" }).waitFor();
     await page.getByLabel("File to encrypt").setInputFiles(inputPath);
     await page.getByLabel("Recipient public key").setInputFiles(publicKeyPath);
     await page.getByText("Compatible public key", { exact: true }).waitFor({ state: "visible" });
-    await selectExpectedRecipient(page, fingerprint, "Encrypt file");
+    await selectExpectedRecipient(page, fingerprint, "Review encryption");
     await capture(page, "custom-web-encrypt-workflow.png");
+    await page.getByRole("button", { name: "Review encryption", exact: true }).click();
     const encryptedDownload = page.waitForEvent("download");
     await page.getByRole("button", { name: "Encrypt file" }).click();
     await saveDownload(await encryptedDownload, encryptedPath);
@@ -697,7 +747,7 @@ async function run() {
     assert.deepEqual(encryptionRequests.filter(({ pathname }) => pathname.endsWith("/start"))
       .map(({ expected }) => expected), [[fingerprint], [], []],
       "Only the encrypt-mode large-file start must carry the expected recipient.");
-    await page.getByRole("button", { name: "Inspect key", exact: true }).click();
+    await openKeyTool(page, "Inspect key");
     await page.getByRole("heading", { name: "Inspect a key", exact: true }).waitFor();
     await page.getByLabel("Key file", { exact: true }).setInputFiles(publicKeyPath);
     await page.getByRole("region", { name: "Key inspection result" }).waitFor();

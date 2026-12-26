@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { confirmReview } from "../../components/ReviewForm.test-utils";
 import { ApiError } from "../../api";
 import { READY_HEALTH } from "../../test/fixtures";
 import { DecryptWorkflow } from "./DecryptWorkflow";
@@ -57,7 +58,16 @@ describe("DecryptWorkflow", () => {
     await user.type(password, "correct horse battery staple");
     expect(screen.getByLabelText("Output filename")).toHaveValue("report");
 
-    await user.click(screen.getByRole("button", { name: "Decrypt file" }));
+    await user.click(screen.getByRole("button", { name: "Review decryption" }));
+    const review = screen.getByRole("region", { name: "Review decryption" });
+    expect(review).toHaveTextContent("recipient_private.pem");
+    expect(review).toHaveTextContent("report_encrypted.pqc");
+    expect(review).not.toHaveTextContent("correct horse battery staple");
+    expect(password).not.toBeVisible();
+    expect(decrypt).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Edit selection" }));
+    expect(password).toHaveValue("correct horse battery staple");
+    await confirmReview(user, "Decrypt file");
 
     await waitFor(() =>
       expect(decrypt).toHaveBeenCalledWith(
@@ -86,7 +96,7 @@ describe("DecryptWorkflow", () => {
     await screen.findByText("Supported encrypted private key; match not yet verified");
     const password = screen.getByLabelText("Private key password");
     await user.type(password, "correct horse battery staple");
-    await user.click(screen.getByRole("button", { name: "Decrypt file" }));
+    await confirmReview(user, "Decrypt file");
 
     expect(
       await screen.findByText("The file was decrypted, but the download could not start. Try decrypting it again.")
@@ -113,7 +123,7 @@ describe("DecryptWorkflow", () => {
     await screen.findByText("Supported encrypted private key; match not yet verified");
     const password = screen.getByLabelText("Private key password");
     await user.type(password, "correct horse battery staple");
-    await user.click(screen.getByRole("button", { name: "Decrypt file" }));
+    await confirmReview(user, "Decrypt file");
 
     expect(
       await screen.findByText("The file could not be authenticated. Check the encrypted file, private key, and password.")
@@ -135,7 +145,7 @@ describe("DecryptWorkflow", () => {
     await screen.findByText("Supported encrypted private key; match not yet verified");
     const password = screen.getByLabelText("Private key password");
     await user.type(password, "correct horse battery staple");
-    await user.click(screen.getByRole("button", { name: "Decrypt file" }));
+    await confirmReview(user, "Decrypt file");
     await waitFor(() => expect(decrypt).toHaveBeenCalledTimes(1));
 
     expect(screen.getByLabelText("Encrypted file")).toBeDisabled();
@@ -160,7 +170,7 @@ describe("DecryptWorkflow", () => {
     await screen.findByText("Supported encrypted private key; match not yet verified");
     const password = screen.getByLabelText("Private key password");
     await user.type(password, "correct horse battery staple");
-    await user.click(screen.getByRole("button", { name: "Decrypt file" }));
+    await confirmReview(user, "Decrypt file");
     expect(await screen.findByText("Saved report.")).toBeVisible();
 
     await user.type(password, "new");
@@ -179,7 +189,7 @@ describe("DecryptWorkflow", () => {
 
     expect(await screen.findByText("The private key could not be inspected.")).toBeVisible();
     expect(screen.queryByText(/private parser detail/i)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Decrypt file" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review decryption" })).toBeDisabled();
   });
 
   it("rejects oversized encrypted files locally before decryption", async () => {
@@ -192,7 +202,7 @@ describe("DecryptWorkflow", () => {
     await user.upload(screen.getByLabelText("Encrypted file"), new File(["four"], "report_encrypted.pqc"));
 
     expect(screen.getByText("This encrypted file exceeds the 3 byte limit.")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Decrypt file" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review decryption" })).toBeDisabled();
     expect(decrypt).not.toHaveBeenCalled();
   });
 
@@ -213,7 +223,7 @@ describe("DecryptWorkflow", () => {
     await user.upload(screen.getByLabelText("Private key"), new File(["PEM"], "recipient_private.pem"));
     await screen.findByText("Supported encrypted private key; match not yet verified");
     await user.type(screen.getByLabelText("Private key password"), "correct horse battery staple");
-    await user.click(screen.getByRole("button", { name: "Decrypt file" }));
+    await confirmReview(user, "Decrypt file");
 
     await waitFor(() => expect(decrypt).toHaveBeenCalledTimes(1));
   });
@@ -246,7 +256,7 @@ describe("DecryptWorkflow", () => {
     await user.upload(screen.getByLabelText("Private key"), new File(["PEM"], "recipient_private.pem"));
     await screen.findByText("Supported encrypted private key; match not yet verified");
     await user.type(screen.getByLabelText("Private key password"), "correct horse battery staple");
-    await user.click(screen.getByRole("button", { name: "Decrypt file" }));
+    await confirmReview(user, "Decrypt file");
     await waitFor(() => expect(decrypt).toHaveBeenCalledTimes(1));
     const signal = decrypt.mock.calls[0]?.[4] as AbortSignal;
 
@@ -267,7 +277,7 @@ describe("DecryptWorkflow", () => {
       await user.upload(screen.getByLabelText("Private key"), new File(["PEM"], "recipient_private.pem"));
       await screen.findByText("Supported encrypted private key; match not yet verified");
       await user.type(screen.getByLabelText("Private key password"), "correct horse battery staple");
-      await user.click(screen.getByRole("button", { name: "Decrypt file" }));
+      await confirmReview(user, "Decrypt file");
       return rendered;
     };
 
@@ -298,9 +308,9 @@ describe("DecryptWorkflow", () => {
     await user.upload(screen.getByLabelText("Private key"), new File(["PEM"], "recipient_private.pem"));
     await screen.findByText("Supported encrypted private key; match not yet verified");
     await user.type(screen.getByLabelText("Private key password"), "correct horse battery staple");
-    await user.click(screen.getByRole("button", { name: "Decrypt file" }));
+    await confirmReview(user, "Decrypt file");
 
-    await waitFor(() => expect(screen.getByRole("button", { name: "Decrypt file" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Review decryption" })).toBeEnabled());
     expect(screen.queryByText("Decryption failed")).not.toBeInTheDocument();
   });
 });

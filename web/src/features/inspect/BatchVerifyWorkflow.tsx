@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { verifyFile, type DownloadResult, type Health, type InspectKeyOperation, type VerifyFileOperation } from "../../api";
-import { ActionButton } from "../../components/ActionButton";
+import { ReviewForm } from "../../components/ReviewForm";
 import { FilePicker } from "../../components/FilePicker";
 import { Notice } from "../../components/Notice";
 import { PasswordField } from "../../components/PasswordField";
@@ -66,17 +66,7 @@ export function BatchVerifyWorkflow({ health, inspect, verify = verifyFile, save
     if (error) { setSelectionError(`Files were not added. ${error}`); return; }
     setFiles(next); setSelectionError(null);
   }
-  function selectFiles(event: ChangeEvent<HTMLInputElement>) {
-    const selected = Array.from(event.currentTarget.files ?? []);
-    event.currentTarget.value = "";
-    addFiles(selected);
-  }
-  function dropFiles(event: DragEvent<HTMLLabelElement>) {
-    event.preventDefault();
-    addFiles(Array.from(event.dataTransfer.files));
-  }
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function submit() {
     if (!canStart || !privateKey || !inspection.result) return;
     const secret = password;
     setPassword(""); setSelectionError(null); setReportError(null); setExported(false); setCancelling(false);
@@ -102,21 +92,24 @@ export function BatchVerifyWorkflow({ health, inspect, verify = verifyFile, save
     <WorkflowLayout title="Verify multiple files" description="Authenticate a group of encrypted files with one private key, without downloading plaintext."
       capability={capability} busy={busy || inspection.loading}
       phase={deriveWorkflowPhase({ ready: canStart || items.length > 0, complete: items.length > 0 && authenticatedCount === items.length })}>
-      {capability.available && <form className="decryption-form" onSubmit={submit}>
-        <div className="file-picker-field">
-          <label className={files.length ? "file-picker file-picker-selected" : "file-picker"} htmlFor="batch-verify-files"
-            onDragOver={(event) => event.preventDefault()} onDrop={dropFiles}>
-            <span className="file-picker-label">Files to verify</span>
-            <span className="file-picker-prompt">Choose files or drop them here</span>
-            <span className="file-picker-selection">{files.length
-              ? `${files.length} files · ${formatBytes(files.reduce((sum, file) => sum + file.size, 0))}` : "No files selected"}</span>
-            <input id="batch-verify-files" aria-label="Files to verify" type="file" multiple accept=".pqc,application/octet-stream"
-              className="file-picker-input" disabled={locked} onChange={selectFiles}
-              aria-describedby={`batch-verify-limits${selectionError ? " batch-verify-error" : ""}`} aria-invalid={selectionError ? true : undefined} />
-          </label>
-          <p className="field-hint" id="batch-verify-limits">Up to {MAX_BATCH_FILES} files and {formatBytes(health.maxEncryptedFileBytes)} total. Files are verified one at a time.</p>
-          {selectionError && <p className="field-error" id="batch-verify-error" role="alert">{selectionError}</p>}
-        </div>
+      {capability.available && <ReviewForm
+        className="decryption-form" operation="verification"
+        ready={canStart} busy={busy} onConfirm={submit}
+        files={files} batch hasResults={items.length > 0}
+        privateKey={privateKey}
+      >
+        <FilePicker
+          kind="batch"
+          id="batch-verify-files"
+          feedbackId="batch-verify"
+          label="Files to verify"
+          accept=".pqc,application/octet-stream"
+          files={files}
+          onFiles={addFiles}
+          disabled={locked}
+          error={selectionError ?? undefined}
+          hint={`Up to ${MAX_BATCH_FILES} files and ${formatBytes(health.maxEncryptedFileBytes)} total. Files are verified one at a time.`}
+        />
         {!items.length && files.length > 0 && <ul aria-label="Selected files" className="batch-file-list">
           {files.map((file, index) => <li key={index}>
             <span className="batch-file-name">{file.name}<small>{formatBytes(file.size)}</small></span>
@@ -134,11 +127,10 @@ export function BatchVerifyWorkflow({ health, inspect, verify = verifyFile, save
           disabled={locked} onChange={(value) => { if (!locked) setPassword(value); }} />
         <p>Verification authenticates each file in the local service and discards its plaintext. No decrypted file is returned. Authentication does not identify the sender.</p>
         {!locked && readinessReason && <p className="workflow-readiness-reason" role="status">{readinessReason}</p>}
-        {!items.length && <ActionButton type="submit" disabled={!canStart} busyLabel="Verifying batch">Verify batch</ActionButton>}
         {busy && <button type="button" disabled={cancelling} onClick={() => { setCancelling(true); cancel(); }}>
           {cancelling ? "Cancelling batch" : "Cancel batch"}
         </button>}
-      </form>}
+      </ReviewForm>}
       {items.length > 0 && <section className="batch-results" aria-label="Batch verification results">
         <h2>{busy ? "Verifying batch" : "Batch verification results"}</h2>
         <p role="status" aria-live="polite">{processedCount} of {items.length} files processed · {authenticatedCount} authenticated · {failedCount} failed · {cancelledCount} cancelled</p>

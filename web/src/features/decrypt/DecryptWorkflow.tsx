@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   decryptFile,
@@ -8,7 +8,7 @@ import {
   type InspectKeyOperation
 } from "../../api";
 import { isAbortError, safeOperationError } from "../../api/errors";
-import { ActionButton } from "../../components/ActionButton";
+import { ReviewForm } from "../../components/ReviewForm";
 import { FilePicker } from "../../components/FilePicker";
 import { Notice } from "../../components/Notice";
 import { PasswordField } from "../../components/PasswordField";
@@ -150,8 +150,7 @@ export function DecryptWorkflow({
     clearOutcome();
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function submit() {
     if (!canDecrypt || !file || !privateKey || inFlightRef.current) return;
 
     const requestId = requestIdRef.current + 1;
@@ -200,8 +199,14 @@ export function DecryptWorkflow({
       title="Decrypt a file"
     >
       {capability.available && (
-        <form className="decryption-form" onSubmit={submit}>
+        <ReviewForm
+          className="decryption-form" operation="decryption"
+          ready={canDecrypt} busy={busy} onConfirm={submit}
+          files={file ? [file] : []} outputs={[outputFilename.trim()]}
+          privateKey={privateKey}
+        >
           <FilePicker
+            kind="file"
             accept=".pqc,application/octet-stream"
             disabled={busy}
             error={fileError ?? undefined}
@@ -225,49 +230,29 @@ export function DecryptWorkflow({
           {inspecting && <Notice kind="info" title="Inspecting private key">Checking safe key metadata locally.</Notice>}
           {safeInspectionError && <Notice kind="error" title="Could not inspect private key">{safeInspectionError}</Notice>}
 
-          <section aria-label="Decryption review" className="workflow-review">
-            <h2>Review</h2>
-            <dl className="review-list">
-              <div>
-                <dt>Encrypted file</dt>
-                <dd>{file ? file.name : "Not selected"}</dd>
-              </div>
-              <div>
-                <dt>Size</dt>
-                <dd>{file ? formatBytes(file.size) : "Not selected"}</dd>
-              </div>
-              <div>
-                <dt>Private key</dt>
-                <dd>{keyClassification ?? (privateKey ? "Awaiting inspection" : "Not selected")}</dd>
-              </div>
-            </dl>
-            <PasswordField
-              autoComplete="current-password"
+          {keyClassification && <p>{keyClassification}</p>}
+          <PasswordField
+            autoComplete="current-password"
+            disabled={busy}
+            id="decrypt-private-key-password"
+            label="Private key password"
+            onChange={updatePassword}
+            value={password}
+          />
+          <div className="output-filename-field">
+            <label htmlFor="decrypt-output-filename">Output filename</label>
+            <input
+              id="decrypt-output-filename"
               disabled={busy}
-              id="decrypt-private-key-password"
-              label="Private key password"
-              onChange={updatePassword}
-              value={password}
+              onChange={(event) => updateOutputFilename(event.target.value)}
+              type="text"
+              value={outputFilename}
             />
-            <div className="output-filename-field">
-              <label htmlFor="decrypt-output-filename">Output filename</label>
-              <input
-                id="decrypt-output-filename"
-                disabled={busy}
-                onChange={(event) => updateOutputFilename(event.target.value)}
-                type="text"
-                value={outputFilename}
-              />
-            </div>
-            {readinessReason && !busy && readinessReason !== fileError && readinessReason !== keyError && readinessReason !== safeInspectionError && (
-              <p className="workflow-readiness-reason" role="status">{readinessReason}</p>
-            )}
-          </section>
-
-          <ActionButton busy={busy} busyLabel="Decrypting locally" disabled={!canDecrypt} type="submit">
-            Decrypt file
-          </ActionButton>
-        </form>
+          </div>
+          {readinessReason && !busy && readinessReason !== fileError && readinessReason !== keyError && readinessReason !== safeInspectionError && (
+            <p className="workflow-readiness-reason" role="status">{readinessReason}</p>
+          )}
+        </ReviewForm>
       )}
 
       {error && <Notice kind="error" title="Decryption failed">{error}</Notice>}

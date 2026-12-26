@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   decryptFile,
   ApiError,
@@ -10,7 +10,7 @@ import {
 import { safeOperationError } from "../../api/errors";
 import { PasswordField } from "../../components/PasswordField";
 import { suggestedDecryptedName } from "../../lib/filenames";
-import { ActionButton } from "../../components/ActionButton";
+import { ReviewForm } from "../../components/ReviewForm";
 import { FilePicker } from "../../components/FilePicker";
 import { Notice } from "../../components/Notice";
 import { WorkflowLayout } from "../../components/WorkflowLayout";
@@ -94,6 +94,7 @@ export function BatchDecryptWorkflow({
   }
   const readinessReason = getReadinessReason();
   const canStart = !locked && !readinessReason;
+  const names = uniqueBatchFilenames(files.map(outputName));
   const completeCount = items.filter((item) => item.status === "complete").length;
   const failedCount = items.filter((item) => item.status === "failed").length;
   const cancelledCount = items.filter((item) => item.status === "cancelled").length;
@@ -123,25 +124,12 @@ export function BatchDecryptWorkflow({
     setSelectionError(null);
   }
 
-  function selectFiles(event: ChangeEvent<HTMLInputElement>) {
-    const selectedFiles = Array.from(event.currentTarget.files ?? []);
-    event.currentTarget.value = "";
-    addFiles(selectedFiles);
-  }
-
-  function dropFiles(event: DragEvent<HTMLLabelElement>) {
-    event.preventDefault();
-    addFiles(Array.from(event.dataTransfer.files));
-  }
-
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function submit() {
     if (!canStart || !privateKey) return;
     setSelectionError(null);
     setCancelling(false);
     const batchPassword = password;
     const batchKey = privateKey;
-    const names = uniqueBatchFilenames(files.map(outputName));
     setPassword("");
     start(
       files.map((file, index) => ({ file, outputFilename: names[index] })),
@@ -187,37 +175,24 @@ export function BatchDecryptWorkflow({
       title="Decrypt multiple files"
     >
       {capability.available && (
-        <form className="decryption-form" onSubmit={submit}>
-          <div className="file-picker-field">
-            <label
-              className={files.length ? "file-picker file-picker-selected" : "file-picker"}
-              htmlFor="batch-decrypt-files"
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={dropFiles}
-            >
-              <span className="file-picker-label">Files to decrypt</span>
-              <span className="file-picker-prompt">Choose files or drop them here</span>
-              <span className="file-picker-selection">
-                {files.length ? `${files.length} files · ${formatBytes(files.reduce((total, file) => total + file.size, 0))}` : "No files selected"}
-              </span>
-              <input
-                accept=".pqc,application/octet-stream"
-                aria-label="Files to decrypt"
-                aria-describedby={`batch-file-limits${selectionError ? " batch-file-error" : ""}`}
-                aria-invalid={selectionError ? true : undefined}
-                className="file-picker-input"
-                disabled={locked}
-                id="batch-decrypt-files"
-                multiple
-                onChange={selectFiles}
-                type="file"
-              />
-            </label>
-            <p className="field-hint" id="batch-file-limits">
-              Up to {MAX_BATCH_FILES} files and {formatBytes(health.maxEncryptedFileBytes)} total. Files are processed one at a time.
-            </p>
-            {selectionError && <p className="field-error" id="batch-file-error" role="alert">{selectionError}</p>}
-          </div>
+        <ReviewForm
+          className="decryption-form" operation="decryption"
+          ready={canStart} busy={busy} onConfirm={submit}
+          files={files} batch hasResults={items.length > 0} outputs={names}
+          privateKey={privateKey}
+        >
+          <FilePicker
+            kind="batch"
+            id="batch-decrypt-files"
+            feedbackId="batch-file"
+            label="Files to decrypt"
+            accept=".pqc,application/octet-stream"
+            files={files}
+            onFiles={addFiles}
+            disabled={locked}
+            error={selectionError ?? undefined}
+            hint={`Up to ${MAX_BATCH_FILES} files and ${formatBytes(health.maxEncryptedFileBytes)} total. Files are processed one at a time.`}
+          />
 
           {!items.length && files.length > 0 && (
             <ul aria-label="Selected files" className="batch-file-list">
@@ -269,7 +244,6 @@ export function BatchDecryptWorkflow({
             value={password}
           />
           {!locked && readinessReason && <p className="workflow-readiness-reason" role="status">{readinessReason}</p>}
-          {!items.length && <ActionButton busyLabel="Decrypting batch" disabled={!canStart} type="submit">Decrypt batch</ActionButton>}
           {busy && (
             <button
               disabled={cancelling}
@@ -277,7 +251,7 @@ export function BatchDecryptWorkflow({
               type="button"
             >{cancelling ? "Cancelling batch" : "Cancel batch"}</button>
           )}
-        </form>
+        </ReviewForm>
       )}
 
       {items.length > 0 && (

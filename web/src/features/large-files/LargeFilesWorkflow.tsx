@@ -1,7 +1,9 @@
-import { useEffect, useLayoutEffect, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { Health, InspectKeyOperation } from "../../api";
 import { largeFileOperations, type LargeFileMode, type LargeFileOperations } from "../../api/largeFiles";
-import { ActionButton } from "../../components/ActionButton";
+import { ReviewForm } from "../../components/ReviewForm";
+import { sanitizeBatchFilename } from "../../hooks/useBatchFiles";
+import { suggestedDecryptedName } from "../../lib/filenames";
 import { FilePicker } from "../../components/FilePicker";
 import { Notice } from "../../components/Notice";
 import { PasswordField } from "../../components/PasswordField";
@@ -15,6 +17,8 @@ import { isPublicKeyFingerprint, validRecipientCount } from "../../lib/recipient
 
 export type LargeFilesWorkflowProps = {
   health: Health;
+  initialMode?: LargeFileMode;
+  onModeChange?: (mode: LargeFileMode) => void;
   inspect?: InspectKeyOperation;
   operations?: LargeFileOperations;
   onSensitiveResultChange?: (pending: boolean) => void;
@@ -28,8 +32,8 @@ function runningStatus(phase: string): string {
   return "Preparing operation.";
 }
 
-export function LargeFilesWorkflow({ health, inspect, operations = largeFileOperations, onSensitiveResultChange, onRecoveryChange }: LargeFilesWorkflowProps) {
-  const [selectedMode, setMode] = useState<LargeFileMode>("encrypt");
+export function LargeFilesWorkflow({ health, initialMode = "encrypt", onModeChange, inspect, operations = largeFileOperations, onSensitiveResultChange, onRecoveryChange }: LargeFilesWorkflowProps) {
+  const [selectedMode, setMode] = useState<LargeFileMode>(initialMode);
   const [file, setFile] = useState<File | null>(null);
   const [key, setKey] = useState<File | null>(null);
   const recipients = useRecipients(health, inspect, () => setDownloadError(null));
@@ -38,6 +42,7 @@ export function LargeFilesWorkflow({ health, inspect, operations = largeFileOper
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const job = useLargeFileJob(operations);
   const mode = job.job?.mode ?? selectedMode;
+  useLayoutEffect(() => { onModeChange?.(mode); }, [mode, onModeChange]);
   const limits = health.largeFiles;
   const available = limits?.available === true;
   const maxBytes = mode === "encrypt" ? limits?.maxPlaintextBytes : limits?.maxEncryptedBytes;
@@ -80,8 +85,7 @@ export function LargeFilesWorkflow({ health, inspect, operations = largeFileOper
     setMode(next); setFile(null); setKey(null); setPassword(""); recipients.reset(); setDownloadError(null); setDownloadRequested(false);
   }
 
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function submit() {
     const keys = mode === "encrypt" ? recipients.keys : key;
     if (!ready || !file || !keys) return;
     const secret = password;
@@ -106,17 +110,29 @@ export function LargeFilesWorkflow({ health, inspect, operations = largeFileOper
     }
   }
 
+  const filename = sanitizeBatchFilename(file?.name ?? "");
+  const review = mode === "encrypt"
+    ? { operation: "encryption" as const, outputs: [filename + ".pqc"], recipients: recipients.rows,
+        version: recipients.multiple ? health.multiRecipientFormatVersion : health.formatVersion }
+    : mode === "decrypt"
+      ? { operation: "decryption" as const, outputs: [suggestedDecryptedName({ name: filename })], privateKey: key }
+      : { operation: "verification" as const, privateKey: key };
+
   return (
     <WorkflowLayout title="Large files" description="Upload one file to the local service for encryption, decryption, or verification. Temporary files are removed automatically."
       capability={capability} busy={Boolean(job.stage || job.restoring || (snapshot && !terminal))}
       phase={snapshot?.state === "complete" && !job.restoring && !job.recoveryPending ? "complete" : ready || snapshot ? "review" : "select"}>
       {capability.available && <>
-        <form className="large-file-form" onSubmit={submit}>
+        <ReviewForm {...review} className="large-file-form" large files={file ? [file] : []}
+          ready={Boolean(ready)} hasResults={locked} onConfirm={submit}
+          extraNote={job.recoveryEnabled
+            ? "Recovery is on. Temporary files stay on this computer until cleared or expired."
+            : "Recovery is off. Leaving this page requests cleanup of temporary files."}>
           <label htmlFor="large-file-mode">Operation</label>
           <select id="large-file-mode" value={mode} disabled={locked} onChange={(event) => selectMode(event.target.value as LargeFileMode)}>
             <option value="encrypt">Encrypt</option><option value="decrypt">Decrypt</option><option value="verify">Verify</option>
           </select>
-          <FilePicker id="large-file-input" label={mode === "encrypt" ? "File to encrypt" : "Encrypted file"}
+          <FilePicker kind="large" id="large-file-input" label={mode === "encrypt" ? "File to encrypt" : "Encrypted file"}
             file={file} disabled={locked} error={fileError ?? undefined} hint={`One file, up to ${formatBytes(maxBytes ?? 0)}`}
             onFile={(next) => { if (!locked) { setFile(next); setPassword(""); setDownloadError(null); } }} />
           {mode === "encrypt" ?
@@ -139,8 +155,7 @@ export function LargeFilesWorkflow({ health, inspect, operations = largeFileOper
           </label>
           <p>This option keeps temporary files on this computer until you clear them or the job expires, including decrypted output. Only a job reference is saved in this tab. Interrupted uploads must be restarted.</p>
           {job.recoveryError && <Notice kind="warning">{job.recoveryError}</Notice>}
-          {!locked && <ActionButton type="submit" busyLabel="Starting operation" disabled={!ready}>{mode === "encrypt" ? "Encrypt large file" : mode === "decrypt" ? "Decrypt large file" : "Verify large file"}</ActionButton>}
-        </form>
+        </ReviewForm>
         <p>Files are temporarily stored by the local service. Jobs expire {Math.ceil((limits?.resultTtlSeconds ?? 0) / 60)} minutes after you start the job; recovery does not extend this deadline. {job.canRecover
           ? "You can refresh or return to Large files in this tab to reconnect. Closing the tab may lose its job reference; temporary files remain until cleared or expired."
           : "Leaving this page requests cleanup; automatic expiry handles interrupted connections."}</p>
