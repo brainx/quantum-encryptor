@@ -6,7 +6,13 @@ This project follows a practical semantic-versioning style.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-26
+
 ### Fixed
+
+- Clear the previous password when replacing the private key for single-file decryption. Require confirmation from key inspection that the private key is encrypted.
+- Keep the current mode when selecting the active sidebar item and warn before abandoning a running batch.
+- Allow cancellation while a large-file job is waiting for the local service. Drain a cancelled download’s in-flight read once before releasing the file.
 
 - Prevent CLI outputs from replacing input keys and reject colliding key-pair filenames.
 - Preserve restored folders if an interruption lands just after publication.
@@ -24,12 +30,12 @@ This project follows a practical semantic-versioning style.
 - Bounded-memory CLI encryption, decryption, inspection, and verification up to 1 GiB, with two-pass authenticated decryption, atomic output publication, and a configurable lower size limit.
 - Batch decryption with a shared private key, independent authentication errors, explicit plaintext downloads, cancellation, and clear-result controls.
 - Private-key password changes that preserve key identity and existing ciphertext compatibility, with authenticated local API access and a retained download of the updated encrypted key.
-- Batch file encryption with a shared verified recipient, a 25-file and aggregate-size limit, sequential requests, per-file downloads and errors, cancellation, and warnings before leaving undownloaded results.
+- Batch file encryption for the same set of recipients, a 25-file and aggregate-size limit, sequential requests, per-file downloads and errors, cancellation, and warnings before leaving undownloaded results.
 - ML-KEM-768 + X25519 composite key generation and format-v4 encrypted containers.
 - SHA3-256 hybrid key combiner binding both key shares, X25519 context, suite identifier, and application domain.
-- Polished monochrome local web workflows with progressive technical details,
-  responsive navigation, component tests, accessibility checks, and a native
-  browser encryption round trip.
+- Responsive desktop and mobile workspaces with Single, Batch and Large file modes, a dedicated key management screen and a review before each file operation.
+- Tab-only recipient address book with manual fingerprint verification, groups, explicit key replacement and optional QR image import in supported browsers.
+- Native browser checks for selecting a group, reviewing its keys on mobile and independently decrypting the same file with both private keys.
 - Versioned full-length SHA3-256 public-key fingerprints in key generation,
   canonical public-key inspection, recipient review, and agent JSON output.
 
@@ -44,7 +50,7 @@ This project follows a practical semantic-versioning style.
 
 ### Security
 
-- Updated development and CI lock tooling to pip 26.2.1 and compatible pip-tools 7.6.1 to address GHSA-qwm4-qh6w-59xr, with matching dependency floors and generated hashes.
+- Updated development dependencies to pip 26.3.1 and pip-tools 7.7.0 to address GHSA-qwm4-qh6w-59xr, with matching dependency floors and generated hashes.
 - Updated the locked Nano ID and PostCSS transitive dependencies to releases that address their current security advisories.
 - Raised the minimum `cryptography` version to 50.0.0 and refreshed the hash-locked runtime and development dependency sets to exclude the vulnerable 49.0.0 release.
 - New encryption requires composite public keys and cannot silently downgrade to the legacy single-KEM format.

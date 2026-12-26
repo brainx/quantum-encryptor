@@ -27,6 +27,37 @@ beforeEach(() => { vi.mocked(fetchHealth).mockResolvedValue(READY_HEALTH); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("large file client", () => {
+  it("does not fetch health or send job requests when already cancelled", async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const controller = new AbortController();
+    controller.abort();
+    const file = new File(["abc"], "a");
+    const cancelled = { name: "AbortError" };
+    await expect(largeFileOperations.create("encrypt", file, controller.signal)).rejects.toMatchObject(cancelled);
+    await expect(largeFileOperations.start(job.id, file, "", controller.signal)).rejects.toMatchObject(cancelled);
+    await expect(largeFileOperations.status(job.id, controller.signal)).rejects.toMatchObject(cancelled);
+    expect(fetchHealth).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("cancels a reservation immediately while another caller continues waiting for the same health check", async () => {
+    let resolveHealth!: (health: typeof READY_HEALTH) => void;
+    vi.mocked(fetchHealth).mockReturnValue(new Promise(resolve => { resolveHealth = resolve; }));
+    const fetch = vi.fn().mockResolvedValue(json({ ok: true, job }));
+    vi.stubGlobal("fetch", fetch);
+    const controller = new AbortController();
+    const first = largeFileOperations.create("encrypt", new File(["abc"], "first"), controller.signal);
+    const second = largeFileOperations.create("encrypt", new File(["abc"], "second"), new AbortController().signal);
+    controller.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetch).not.toHaveBeenCalled();
+    resolveHealth(READY_HEALTH);
+    await expect(second).resolves.toEqual(job);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][1].body.get("filename")).toBe("second");
+  });
+
   it("requires a fresh multi-recipient capability and submits each key with its own fingerprint", async () => {
     const fetch = vi.fn().mockResolvedValue(json({ ok: true, job }));
     vi.stubGlobal("fetch", fetch);
@@ -78,6 +109,18 @@ describe("large file client", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it("stops waiting for stalled session renewal when status is cancelled", async () => {
+    const controller = new AbortController();
+    vi.mocked(fetchHealth).mockImplementationOnce(() => {
+      controller.abort();
+      return new Promise(() => {});
+    });
+    const fetch = vi.fn().mockResolvedValue(json({ error_code: "missing_api_token" }, 403));
+    vi.stubGlobal("fetch", fetch);
+    await expect(largeFileOperations.status(job.id, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it.each([undefined, false])("refuses protected start when the refreshed service does not enforce fingerprints (%s)", async (supportsRecipientFingerprint) => {
     vi.mocked(fetchHealth).mockResolvedValue({ ...READY_HEALTH, supportsRecipientFingerprint });
     const fetch = vi.fn().mockResolvedValue(json({ ok: true, job }));
@@ -96,8 +139,9 @@ describe("large file client", () => {
     const controller = new AbortController();
     const pending = largeFileOperations.start(job.id, new File(["PEM"], "public.pem"), "", controller.signal, `QE1-SHA3-256:${"a".repeat(64)}`);
     controller.abort();
-    resolveHealth(READY_HEALTH);
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    resolveHealth(READY_HEALTH);
+    await Promise.resolve();
     expect(fetch).not.toHaveBeenCalled();
   });
 

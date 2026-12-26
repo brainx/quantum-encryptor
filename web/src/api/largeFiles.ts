@@ -1,5 +1,5 @@
 import { ApiError, appendKeyFields, assertRecipientFingerprintSupport, fetchHealth } from "./client";
-import type { EncryptionKeys, FileVerification } from "./contracts";
+import type { EncryptionKeys, FileVerification, Health } from "./contracts";
 
 export type LargeFileMode = "encrypt" | "decrypt" | "verify";
 export type LargeFileState = "awaiting_upload" | "uploading" | "ready" | "running" | "cancelling" | "complete" | "failed" | "cancelled";
@@ -53,6 +53,17 @@ function jobUrl(id: string, action: string): string {
   return `/api/jobs/${encodeURIComponent(id)}/${action}`;
 }
 
+// Other operations may share the same health request. Cancel only this caller's wait.
+function waitForHealth(signal?: AbortSignal): Promise<Health> {
+  if (!signal) return fetchHealth();
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(new DOMException("Aborted", "AbortError"));
+    if (signal.aborted) return abort();
+    signal.addEventListener("abort", abort, { once: true });
+    fetchHealth().then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
 async function postJob(id: string, action: string, signal?: AbortSignal): Promise<LargeFileJob> {
   const response = await fetch(jobUrl(id, action), {
     method: "POST", credentials: "same-origin", signal, ...(action === "cancel" ? { keepalive: true } : {})
@@ -72,7 +83,7 @@ async function postCleanup(id: string, action: "clear" | "abandon", signal?: Abo
 export const largeFileOperations: LargeFileOperations = {
   async create(mode, file, signal) {
     // Establish the HttpOnly cookie before admission. Sensitive requests are never replayed.
-    await fetchHealth();
+    await waitForHealth(signal);
     if (signal.aborted) throw new DOMException("Aborted", "AbortError");
     const form = new FormData();
     form.append("mode", mode);
@@ -124,11 +135,11 @@ export const largeFileOperations: LargeFileOperations = {
     });
   },
   async start(id, key, password, signal, expectedRecipientFingerprint) {
+    signal.throwIfAborted();
     const form = new FormData();
     const fingerprintCount = appendKeyFields(form, "key", key, expectedRecipientFingerprint);
     if (fingerprintCount) {
-      signal.throwIfAborted();
-      const health = await fetchHealth();
+      const health = await waitForHealth(signal);
       signal.throwIfAborted();
       assertRecipientFingerprintSupport(health, fingerprintCount);
     }
@@ -144,8 +155,7 @@ export const largeFileOperations: LargeFileOperations = {
       if (!(error instanceof ApiError) || error.status !== 403 || error.code !== "missing_api_token") throw error;
       // Status is read-only. Renew a restarted service's session without replaying
       // reservation, upload, start, cancellation, or cleanup requests.
-      signal?.throwIfAborted();
-      await fetchHealth();
+      await waitForHealth(signal);
       signal?.throwIfAborted();
       return postJob(id, "status", signal);
     }

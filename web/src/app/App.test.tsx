@@ -3,7 +3,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { READY_HEALTH } from "../test/fixtures";
-import type { FileVerification } from "../api/contracts";
+import type { DownloadResult, FileVerification } from "../api/contracts";
 import { ApiError } from "../api/client";
 import type { LargeFileJob, LargeFileMode } from "../api/largeFiles";
 import { confirmReview } from "../components/ReviewForm.test-utils";
@@ -163,12 +163,66 @@ describe("App", () => {
     await user.click(screen.getByRole("button", { name: "Large file" }));
     expect(screen.getByLabelText("Operation")).toHaveValue(operation);
     expect(workflow).toHaveAttribute("aria-current", "page");
+    await user.click(workflow);
     expect(screen.getByRole("button", { name: "Large file" })).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("button", { name: "Batch" }));
+    await user.click(workflow);
     expect(screen.getByRole("heading", { name: heading })).toBeVisible();
     expect(screen.getByRole("button", { name: "Batch" })).toHaveAttribute("aria-pressed", "true");
     expect(workflow).toHaveAttribute("aria-current", "page");
     expect(largeJobs.create).not.toHaveBeenCalled();
+  });
+
+  it("keeps the large-file review intact when the current sidebar section is clicked", async () => {
+    const user = userEvent.setup();
+    await openLargeFile(user, "decrypt");
+    await user.click(screen.getByRole("button", { name: "Review decryption" }));
+    await user.click(screen.getByRole("button", { name: "Decrypt" }));
+    expect(screen.getByRole("region", { name: "Review decryption" })).toHaveTextContent("file.bin");
+    expect(screen.getByRole("button", { name: "Decrypt large file" })).toBeEnabled();
+    expect(largeJobs.create).not.toHaveBeenCalled();
+  });
+
+  it.each(["Encrypt", "Decrypt"])("protects the first active file in a %s batch until navigation is confirmed", async section => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const encrypting = section === "Encrypt";
+    const operation = encrypting ? client.encryptFile : client.decryptFile;
+    const review = encrypting ? "Review encryption" : "Review decryption";
+    let finish!: (result: DownloadResult) => void;
+    operation.mockReturnValue(new Promise<DownloadResult>(resolve => { finish = resolve; }));
+    if (!encrypting) client.inspectKey.mockResolvedValue({ ok: true,
+      keyInfo: { kem: READY_HEALTH.kem, key_type: "private", private_key_encrypted: true }, display: {} });
+    render(<App />);
+    const workflow = await screen.findByRole("button", { name: section });
+    await user.click(workflow);
+    await user.click(screen.getByRole("button", { name: "Batch" }));
+    await user.upload(screen.getByLabelText(encrypting ? "Files to encrypt" : "Files to decrypt"),
+      new File(["input"], encrypting ? "report.txt" : "report.pqc"));
+    await user.upload(screen.getByLabelText(encrypting ? "Recipient public key" : "Private key", { exact: true }),
+      new File(["key"], "key.pem"));
+    if (!encrypting) await user.type(screen.getByLabelText("Private key password", { exact: true }), "test private password");
+    await waitFor(() => expect(screen.getByRole("button", { name: review })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: review }));
+    await user.click(workflow);
+    expect(screen.getByRole("region", { name: review })).toBeVisible();
+    expect(operation).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: `${section} batch` }));
+    const signal = operation.mock.calls[0][encrypting ? 3 : 4] as AbortSignal;
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+    await user.click(workflow);
+    expect(confirm).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Single" }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(signal.aborted).toBe(false);
+    expect(screen.getByRole("button", { name: "Cancel batch" })).toBeEnabled();
+    confirm.mockReturnValue(true);
+    await user.click(screen.getByRole("button", { name: "Single" }));
+    expect(signal.aborted).toBe(true);
+    await act(async () => finish({ filename: "late.bin", blob: new Blob(["late result"]) }));
+    expect(screen.getByRole("button", { name: "Single" })).toHaveAttribute("aria-pressed", "true");
+    expect(client.save).not.toHaveBeenCalled();
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
   });
 
   it("cancels an active verification batch only after navigation is confirmed", async () => {
@@ -390,7 +444,7 @@ describe("App", () => {
     await user.click(await screen.findByRole("button", { name: "Download report.txt" }));
     expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
     await user.click(screen.getByRole("button", { name: "Encrypt" }));
-    expect(confirm).toHaveBeenCalledWith("Decrypted files are still available in this tab. Leave this workflow and clear them?");
+    expect(confirm).toHaveBeenCalledWith("Batch decryption is running or decrypted files are still in this tab. Leave and discard this batch?");
     expect(screen.getByRole("heading", { name: "Decrypt multiple files" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Clear batch" }));
     expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
@@ -427,7 +481,7 @@ describe("App", () => {
     const beforeLeave = new Event("beforeunload", { cancelable: true });
     expect(window.dispatchEvent(beforeLeave)).toBe(false);
     await user.click(screen.getByRole("button", { name: "My keys" }));
-    expect(confirm).toHaveBeenCalledWith("Encrypted files are waiting to be downloaded. Leave this workflow and clear them?");
+    expect(confirm).toHaveBeenCalledWith("Batch encryption is running or encrypted files are waiting to be downloaded. Leave and discard this batch?");
     expect(screen.getByRole("heading", { name: "Encrypt multiple files" })).toBeVisible();
 
     confirm.mockReturnValue(true);
@@ -445,7 +499,7 @@ describe("App", () => {
     expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
     await user.click(screen.getByRole("button", { name: "Download beta.txt.pqc" }));
     expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
-    await user.click(screen.getByRole("button", { name: "Encrypt" }));
+    await user.click(screen.getByRole("button", { name: "Single" }));
     expect(await screen.findByRole("heading", { name: "Encrypt a file" })).toBeVisible();
     expect(confirm).not.toHaveBeenCalled();
     expect(client.save).toHaveBeenCalledTimes(2);

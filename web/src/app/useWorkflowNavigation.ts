@@ -5,8 +5,8 @@ import { sectionFor, type View } from "./navigation";
 
 const leaveMessages: Partial<Record<View, string>> = {
   generate: "Generated keys are still available. Leave this workflow and clear them?",
-  "batch-encrypt": "Encrypted files are waiting to be downloaded. Leave this workflow and clear them?",
-  "batch-decrypt": "Decrypted files are still available in this tab. Leave this workflow and clear them?",
+  "batch-encrypt": "Batch encryption is running or encrypted files are waiting to be downloaded. Leave and discard this batch?",
+  "batch-decrypt": "Batch decryption is running or decrypted files are still in this tab. Leave and discard this batch?",
   "change-password": "The updated private key is still available. Leave this workflow and clear it?",
   "large-files": "A large-file operation or temporary result is still available. Leave and request cleanup? Interrupted cleanup will finish when the job expires.",
   "batch-verify": "Batch verification is running or its report has not been downloaded. Leave and discard this batch?"

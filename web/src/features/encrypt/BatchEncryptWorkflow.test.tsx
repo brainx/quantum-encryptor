@@ -274,7 +274,9 @@ describe("BatchEncryptWorkflow", () => {
     const active = deferred<DownloadResult>();
     const encrypt = vi.fn().mockResolvedValueOnce(ciphertext("first.txt.pqc")).mockReturnValueOnce(active.promise);
     const save = vi.fn();
-    render(<BatchEncryptWorkflow encrypt={encrypt} health={READY_HEALTH} inspect={inspect} save={save} />);
+    const onPendingResultsChange = vi.fn();
+    render(<BatchEncryptWorkflow encrypt={encrypt} health={READY_HEALTH} inspect={inspect} save={save}
+      onPendingResultsChange={onPendingResultsChange} />);
     await prepareBatch(user, [new File(["1"], "first.txt"), new File(["2"], "second.txt"), new File(["3"], "third.txt")]);
     await confirmReview(user, "Encrypt batch");
     await waitFor(() => expect(encrypt).toHaveBeenCalledTimes(2));
@@ -285,16 +287,21 @@ describe("BatchEncryptWorkflow", () => {
       dataTransfer: { files: [new File(["ignored"], "ignored.txt")] }
     });
     expect(screen.getByText("3 files · 3 B")).toBeVisible();
+    expect(save).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Download first.txt.pqc" }));
+    expect(onPendingResultsChange).toHaveBeenLastCalledWith(true);
     await user.click(screen.getByRole("button", { name: "Cancel batch" }));
     expect(encrypt.mock.calls[1]?.[3].aborted).toBe(true);
+    expect(onPendingResultsChange).toHaveBeenLastCalledWith(true);
     await act(async () => { active.resolve(ciphertext("second.txt.pqc")); await active.promise; });
 
+    expect(onPendingResultsChange).toHaveBeenLastCalledWith(false);
     expect(screen.getByText("3 of 3 files processed · 1 encrypted · 0 failed · 2 cancelled")).toBeVisible();
     expect(screen.getAllByText("Cancelled")).toHaveLength(2);
     expect(screen.getByRole("button", { name: "Download first.txt.pqc" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Download second.txt.pqc" })).not.toBeInTheDocument();
     expect(encrypt).toHaveBeenCalledTimes(2);
-    expect(save).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledTimes(1);
   });
 
   it("shows a safe failed-file error without automatically retrying", async () => {

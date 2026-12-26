@@ -19,21 +19,22 @@ export function AppShell({ activeView, health, largeMode = "encrypt", onNavigate
   const [menu, setMenu] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
 
-  function navigate(view: View) {
+  function closeMenu() {
     if (menu) {
       setMenu(false);
       toggle.current?.focus();
     }
+  }
+
+  function navigate(view: View) {
+    closeMenu();
     onNavigate(view);
   }
 
   return (
     <div className={styles.shell}>
       <aside className={styles.rail} onKeyDown={event => {
-        if (menu && event.key === "Escape") {
-          setMenu(false);
-          toggle.current?.focus();
-        }
+        if (event.key === "Escape") closeMenu();
       }}>
         <div className={styles.brand}>
           <BrandMark />
@@ -51,7 +52,7 @@ export function AppShell({ activeView, health, largeMode = "encrypt", onNavigate
                 <p>{group}</p>
                 {sections.filter(item => Boolean(item.operation) === (index === 0)).map(item => (
                   <button type="button" key={item.id} aria-current={section.id === item.id ? "page" : undefined}
-                    onClick={() => navigate(item.id)}>
+                    onClick={item.operation && section.id === item.id ? closeMenu : () => navigate(item.id)}>
                     <Icon name={item.icon} />{item.label}
                   </button>
                 ))}

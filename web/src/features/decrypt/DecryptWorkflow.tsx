@@ -84,8 +84,9 @@ export function DecryptWorkflow({
     if (keyError) return keyError;
     if (inspecting) return "Inspecting private key.";
     if (safeInspectionError) return safeInspectionError;
-    if (!inspection?.ok) return "The private key could not be inspected.";
+    if (!inspection?.ok || !inspection.keyInfo) return "The private key could not be inspected.";
     if (inspection.keyInfo.key_type !== "private") return "A private key is required to decrypt a file.";
+    if (inspection.keyInfo.private_key_encrypted !== true) return "Choose a supported encrypted private key.";
     if (!password) return "Enter the private key password.";
     if (!outputFilename.trim()) return "Enter an output filename.";
     return null;
@@ -135,6 +136,7 @@ export function DecryptWorkflow({
   function selectPrivateKey(nextFile: File | null) {
     if (busy) return;
     setPrivateKey(nextFile);
+    setPassword("");
     clearOutcome();
   }
 
@@ -184,11 +186,13 @@ export function DecryptWorkflow({
     }
   }
 
-  const keyClassification = !inspection
+  const keyClassification = !inspection?.ok || !inspection.keyInfo
     ? null
-    : inspection.keyInfo.key_type === "private"
-      ? "Supported encrypted private key; match not yet verified"
-      : "Public key — not valid for decryption";
+    : inspection.keyInfo.key_type === "public"
+      ? "Public key — not valid for decryption"
+      : inspection.keyInfo.private_key_encrypted === true
+        ? "Supported encrypted private key; match not yet verified"
+        : null;
 
   return (
     <WorkflowLayout
