@@ -7,6 +7,8 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from threading import Lock
 from typing import Any, Callable, TypeVar
 
+from anyio import CancelScope
+
 Result = TypeVar("Result")
 
 
@@ -88,18 +90,21 @@ class CryptoLease:
 
 async def finish_owned(future: asyncio.Future[Result], on_cancel: Callable[[], None]) -> Result:
     """Delay cancellation cleanup until a shielded executor future really finishes."""
-    interrupted = False
-    while not future.done():
-        try:
-            await asyncio.shield(future)
-        except asyncio.CancelledError:
-            interrupted = True
-            on_cancel()
-        except Exception:
-            break
-    if interrupted:
-        # Consume a worker failure too; the caller still observes its cancellation.
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        on_cancel()
+        # Starlette's stream task group can repeat cancellation at every await.
+        # Shield only the drain, retaining ownership through direct task.cancel()
+        # calls too. A late I/O error must not replace the original cancellation.
+        with CancelScope(shield=True):
+            while not future.done():
+                try:
+                    await asyncio.shield(future)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
         if not future.cancelled():
             future.exception()
-        raise asyncio.CancelledError
-    return future.result()
+        raise

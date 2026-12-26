@@ -2,8 +2,42 @@ import asyncio
 import threading
 
 import pytest
+from anyio import CancelScope, create_task_group
 
-from api_worker import CryptoWorker
+from api_worker import CryptoWorker, finish_owned
+
+
+def test_owned_read_drains_once_under_persistent_stream_cancellation():
+    async def scenario():
+        read = asyncio.get_running_loop().create_future()
+        cancelling = asyncio.Event()
+        calls = []
+
+        def on_cancel():
+            calls.append("cancel")
+            cancelling.set()
+
+        async def stream():
+            with pytest.raises(asyncio.CancelledError):
+                await finish_owned(read, on_cancel)
+
+        async with create_task_group() as group:
+            group.start_soon(stream)
+            await asyncio.sleep(0)
+            group.cancel_scope.cancel()
+            with CancelScope(shield=True):
+                try:
+                    await asyncio.wait_for(cancelling.wait(), timeout=1)
+                    for _ in range(5):
+                        await asyncio.sleep(0)
+                    assert not read.done()
+                finally:
+                    if not read.done():
+                        read.set_exception(OSError("read failed after cancellation"))
+
+        assert calls == ["cancel"]
+
+    asyncio.run(scenario())
 
 
 async def _acquire_when_ready(worker):
