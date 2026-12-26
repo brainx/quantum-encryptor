@@ -322,9 +322,12 @@ jobs:
           # liboqs 0.17.0
           git -C .ci/liboqs fetch --depth=1 origin 53cad902c0e2b9104de2497c0cf2c86d1f6a2b83
           git -C .ci/liboqs checkout --detach 53cad902c0e2b9104de2497c0cf2c86d1f6a2b83
+          # Build both supported backends, including read-only Kyber archive compatibility.
           cmake -S .ci/liboqs -B .ci/liboqs/build \
             -GNinja \
             -DBUILD_SHARED_LIBS=ON \
+            -DOQS_BUILD_ONLY_LIB=ON \
+            -DOQS_MINIMAL_BUILD="KEM_ml_kem_768;KEM_kyber_768" \
             -DCMAKE_INSTALL_PREFIX="${OQS_INSTALL_PATH}"
           cmake --build .ci/liboqs/build --parallel 2
           cmake --install .ci/liboqs/build

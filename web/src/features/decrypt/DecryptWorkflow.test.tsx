@@ -130,6 +130,28 @@ describe("DecryptWorkflow", () => {
     ).toBeVisible();
     expect(screen.queryByText(/decryption failed\. check/i)).not.toBeInTheDocument();
     expect(password).toHaveValue("correct horse battery staple");
+    await user.upload(screen.getByLabelText("Private key"), new File(["other"], "replacement.pem"));
+    await screen.findByText("Supported encrypted private key; match not yet verified");
+    expect(password).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Review decryption" })).toBeDisabled();
+    expect(decrypt).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, undefined])("requires confirmed private-key encryption when the flag is %s", async encrypted => {
+    const user = userEvent.setup();
+    const inspection = privateKeyInspection();
+    const inspect = vi.fn().mockResolvedValue({
+      ...inspection, keyInfo: { ...inspection.keyInfo, private_key_encrypted: encrypted }
+    });
+    const decrypt = vi.fn();
+    render(<DecryptWorkflow decrypt={decrypt} health={READY_HEALTH} inspect={inspect} />);
+    await user.upload(screen.getByLabelText("Encrypted file"), new File(["ciphertext"], "report.pqc"));
+    await user.upload(screen.getByLabelText("Private key"), new File(["key"], "recipient.pem"));
+    await user.type(screen.getByLabelText("Private key password"), "sample");
+    expect(screen.getByRole("button", { name: "Review decryption" })).toBeDisabled();
+    expect(screen.getByText("Choose a supported encrypted private key.")).toBeVisible();
+    expect(screen.queryByText(/Supported encrypted private key;/)).not.toBeInTheDocument();
+    expect(decrypt).not.toHaveBeenCalled();
   });
 
   it("locks every causal input while a decryption request is in flight", async () => {

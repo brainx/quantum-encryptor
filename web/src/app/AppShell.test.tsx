@@ -50,8 +50,8 @@ it("opens navigation before the main content and restores focus on Escape or sel
   const user = userEvent.setup();
   const onNavigate = vi.fn();
   render(
-    <AppShell activeView="encrypt" health={READY_HEALTH} onNavigate={onNavigate}>
-      <h1>Encrypt a file</h1>
+    <AppShell activeView="batch-encrypt" health={READY_HEALTH} onNavigate={onNavigate}>
+      <h1>Encrypt multiple files</h1>
     </AppShell>
   );
 
@@ -66,6 +66,12 @@ it("opens navigation before the main content and restores focus on Escape or sel
   await user.tab();
   expect(screen.getByRole("button", { name: "Encrypt" })).toHaveFocus();
   await user.keyboard("{Escape}");
+  expect(toggle).toHaveFocus();
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(onNavigate).not.toHaveBeenCalled();
+
+  await user.click(toggle);
+  await user.click(screen.getByRole("button", { name: "Encrypt" }));
   expect(toggle).toHaveFocus();
   expect(toggle).toHaveAttribute("aria-expanded", "false");
   expect(onNavigate).not.toHaveBeenCalled();

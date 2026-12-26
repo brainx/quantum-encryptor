@@ -56,16 +56,13 @@ export function BatchEncryptWorkflow({
   const failedCount = items.filter((item) => item.status === "failed").length;
   const cancelledCount = items.filter((item) => item.status === "cancelled").length;
   const processedCount = completeCount + failedCount + cancelledCount;
-  const pendingResults = items.some((item) => item.result && !downloaded.has(item.id));
+  const pending = busy || items.some((item) => item.result && !downloaded.has(item.id));
   const pendingCallbackRef = useRef(onPendingResultsChange);
 
-  useEffect(() => {
-    pendingCallbackRef.current = onPendingResultsChange;
-  }, [onPendingResultsChange]);
-
   useLayoutEffect(() => {
-    pendingCallbackRef.current?.(pendingResults);
-  }, [pendingResults]);
+    pendingCallbackRef.current = onPendingResultsChange;
+    onPendingResultsChange?.(pending);
+  }, [onPendingResultsChange, pending]);
 
   useEffect(() => () => pendingCallbackRef.current?.(false), []);
 

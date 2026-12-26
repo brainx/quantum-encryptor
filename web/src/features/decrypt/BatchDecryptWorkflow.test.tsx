@@ -341,6 +341,8 @@ describe("BatchDecryptWorkflow", () => {
     const { unmount } = render(<BatchDecryptWorkflow decrypt={decrypt} health={READY_HEALTH} inspect={vi.fn().mockResolvedValue(privateKeyInspection())} onPendingResultsChange={onPendingResultsChange} />);
     await prepareBatch(user);
     await confirmReview(user, "Decrypt batch");
+    expect(onPendingResultsChange).toHaveBeenLastCalledWith(true);
+    onPendingResultsChange.mockClear();
 
     unmount();
     await act(async () => { active.resolve(plaintext()); await active.promise; });
