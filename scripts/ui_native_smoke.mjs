@@ -442,6 +442,8 @@ async function clearLargeFileJob(page) {
   await page.getByRole("button", { name: "Clear temporary files", exact: true }).click();
   await page.getByRole("region", { name: "Large file job status", exact: true }).waitFor({ state: "hidden" });
   await assertRecoveryStorage(page, null);
+  const choice = page.getByRole("checkbox", { name: "Keep this job available after refresh", exact: true });
+  assert.equal(await choice.isChecked(), false, "A new job must require a fresh recovery opt-in.");
 }
 
 async function runLargeFileRoundTrip(page, temporaryDirectory, publicKeyPath, privateKeyPath, fingerprint) {

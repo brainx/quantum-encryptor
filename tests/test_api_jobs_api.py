@@ -297,6 +297,7 @@ def test_job_reservation_shares_admission_with_legacy_requests():
         "/unknown/start",
         "/unknown/status",
         "/unknown/cancel",
+        "/unknown/abandon",
         "/unknown/clear",
         "/unknown/download",
     ],
@@ -525,7 +526,7 @@ def test_app_lifespan_cleans_reserved_job_and_stops_admission():
 
 
 @pytest.mark.parametrize("identifier", ["unknown", "文件"])
-def test_unknown_job_status_and_clear_preserve_another_active_job(identifier):
+def test_unknown_job_status_and_cleanup_preserve_another_active_job(identifier):
     async def exercise():
         app = api_app.create_app()
         jobs = app.app.state.jobs
@@ -534,16 +535,151 @@ def test_unknown_job_status_and_clear_preserve_another_active_job(identifier):
             job = jobs.job
             status, _, data, _ = await _request(app, f"/api/jobs/{identifier}/status")
             assert status == 410 and json.loads(data)["error_code"] == "job_expired"
-            status, _, data, _ = await _request(app, f"/api/jobs/{identifier}/clear")
-            assert status == 200 and json.loads(data) == {"ok": True}
-            assert jobs.job is job and not job.input.closed
+            for action in ("clear", "abandon"):
+                status, _, data, _ = await _request(app, f"/api/jobs/{identifier}/{action}")
+                assert status == 200 and json.loads(data) == {"ok": True}
+                assert jobs.job is job and not job.input.closed
         finally:
             await jobs.close()
 
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("cancel_mode", ["cancel", "expire", "shutdown"])
+@pytest.mark.parametrize("cancel_first", [False, True])
+def test_abandon_releases_admission_and_late_retry_preserves_replacement(cancel_first):
+    async def exercise():
+        app = api_app.create_app()
+        jobs = app.app.state.jobs
+        try:
+            reserved = await _reserve(app)
+            path = f'/api/jobs/{reserved["id"]}'
+            source = jobs.job.input
+            assert (await _request(app, path + "/abandon", auth=False))[0] == 403
+            assert not source.closed
+            if cancel_first:
+                status, _, data, _ = await _request(app, path + "/cancel")
+                assert status == 200 and json.loads(data)["job"]["state"] == "cancelled"
+                assert (await _request(app, path + "/status"))[0] == 200
+            status, _, data, _ = await _request(app, path + "/abandon", auth=False, browser=True)
+            assert status == 200 and json.loads(data) == {"ok": True}
+            assert source.closed and jobs.job is None
+            replacement = await _reserve(app)
+            status, _, data, _ = await _request(app, path + "/abandon", auth=False, browser=True)
+            assert status == 200 and json.loads(data) == {"ok": True}
+            assert jobs.job.id == replacement["id"] and not jobs.job.input.closed
+        finally:
+            await jobs.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("stage", ["upload", "worker"])
+def test_abandon_waits_for_current_owner_then_releases_admission(monkeypatch, stage):
+    async def exercise():
+        app = api_app.create_app()
+        jobs = app.app.state.jobs
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+
+        def block(*_args):
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(timeout=3)
+
+        try:
+            reserved = await _reserve(app)
+            path = f'/api/jobs/{reserved["id"]}'
+            job = jobs.job
+            source = job.input
+            if stage == "upload":
+                monkeypatch.setattr("api_jobs.write_all", block)
+            upload = asyncio.create_task(
+                _request(
+                    app,
+                    path + "/upload",
+                    method="PUT",
+                    body=b"payload",
+                    headers=[(b"content-type", b"application/octet-stream")],
+                )
+            )
+            if stage == "worker":
+                assert (await upload)[0] == 200
+                monkeypatch.setattr(jobs, "_process", block)
+                body, headers = _key_form()
+                assert (await _request(app, path + "/start", body=body, headers=headers))[0] == 200
+            await asyncio.wait_for(started.wait(), timeout=1)
+            status, _, data, _ = await _request(app, path + "/abandon")
+            assert status == 200 and json.loads(data) == {"ok": True}
+            assert (await _request(app, path + "/status"))[0] == 410
+            assert job.cancel.is_set() and not source.closed and jobs.worker.acquire() is None
+            assert (await _request(app, path + "/clear"))[0] == 409
+            release.set()
+            if stage == "upload":
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(upload, timeout=1)
+            else:
+                await asyncio.wait_for(job.task, timeout=1)
+            assert source.closed and jobs.job is None
+            await _reserve(app)
+        finally:
+            release.set()
+            await jobs.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("asgi_spec", ["2.3", "2.4"])
+def test_abandon_hides_job_but_finishes_in_flight_download(asgi_spec):
+    async def exercise():
+        import io
+
+        app = api_app.create_app()
+        jobs = app.app.state.jobs
+        started = asyncio.Event()
+        release = asyncio.Event()
+        response = None
+        try:
+            reserved = await _reserve(app)
+            path = f'/api/jobs/{reserved["id"]}'
+            job = jobs.job
+            payload = b"x" * (cfg.STREAM_CHUNK_BYTES + 1)
+            job.output = output = io.BytesIO(payload)
+            job.result = {"filename": "result.bin", "bytes": len(payload)}
+            job.state = "complete"
+            job.close_files(keep_output=True)
+
+            async def block_send(message):
+                if message["type"] == "http.response.body" and message.get("body"):
+                    started.set()
+                    await release.wait()
+
+            response = asyncio.create_task(
+                _request(app, path + "/download", auth=False, browser=True, send_hook=block_send, asgi_spec=asgi_spec)
+            )
+            await asyncio.wait_for(started.wait(), timeout=1)
+            for _ in range(2):
+                status, _, data, _ = await _request(app, path + "/abandon", auth=False, browser=True)
+                assert status == 200 and json.loads(data) == {"ok": True}
+            assert (await _request(app, path + "/status"))[0] == 410
+            assert (await _request(app, path + "/download", auth=False, browser=True))[0] == 410
+            assert jobs.job is job and not output.closed
+            release.set()
+            status, _, data, _ = await asyncio.wait_for(response, timeout=1)
+            assert status == 200 and data == payload
+            assert output.closed and jobs.job is None
+            await _reserve(app)
+        finally:
+            release.set()
+            if response is not None:
+                await response
+            await jobs.close()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "cancel_mode", ["cancel", "expire", "shutdown", "abandon_then_expire", "abandon_then_shutdown"]
+)
 @pytest.mark.parametrize("asgi_spec", ["2.3", "2.4"])
 def test_cancel_stops_download_blocked_in_response_send_and_cleans_job(cancel_mode, asgi_spec):
     async def exercise():
@@ -553,7 +689,7 @@ def test_cancel_stops_download_blocked_in_response_send_and_cleans_job(cancel_mo
         app = api_app.create_app()
         jobs = app.app.state.jobs
         send_started = asyncio.Event()
-        response = shutdown = None
+        response = shutdown = reaper = None
         try:
             reserved = await _reserve(app)
             job = jobs.job
@@ -581,8 +717,14 @@ def test_cancel_stops_download_blocked_in_response_send_and_cleans_job(cancel_mo
             )
             await asyncio.wait_for(send_started.wait(), timeout=1)
             assert job.downloading and not output.closed
-            if cancel_mode == "shutdown":
+            if cancel_mode.startswith("abandon_then_"):
+                assert (await _request(app, f'/api/jobs/{reserved["id"]}/abandon'))[0] == 200
+                assert job.discard and not job.cancel.is_set()
+            if cancel_mode.endswith("shutdown"):
                 shutdown = asyncio.create_task(jobs.close())
+            elif cancel_mode == "abandon_then_expire":
+                job.deadline = 0
+                reaper = asyncio.create_task(jobs.reap())
             elif cancel_mode == "expire":
                 job.deadline = 0
                 with pytest.raises(api_app.JobError) as error:
@@ -591,13 +733,17 @@ def test_cancel_stops_download_blocked_in_response_send_and_cleans_job(cancel_mo
             else:
                 jobs.cancel(job, discard=True)
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(asyncio.shield(response), timeout=1)
+                await asyncio.wait_for(asyncio.shield(response), timeout=3 if reaper else 1)
             if shutdown is not None:
                 await asyncio.wait_for(shutdown, timeout=1)
             assert not job.downloading and job.download_finished.is_set()
             assert job.download_task is None
             assert output.closed and jobs.job is None
         finally:
+            if reaper is not None:
+                reaper.cancel()
+                with suppress(asyncio.CancelledError):
+                    await reaper
             if response is not None:
                 response.cancel()
                 with suppress(asyncio.CancelledError):

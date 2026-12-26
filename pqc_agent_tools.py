@@ -8,6 +8,7 @@ import secrets
 import stat
 import sys
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Iterator, NoReturn, Optional, Sequence, TypeVar
@@ -476,8 +477,11 @@ def _write_workspace_file(
     overwrite: bool,
     operation: str,
     private_file: bool = False,
+    protected_key: Optional[Path] = None,
 ) -> Path:
     path = _resolve_output_path(path_text, workspace, overwrite)
+    if protected_key is not None:
+        _require_separate_key_output(path, protected_key, operation)
     directory_fd: Optional[int] = None
     try:
         if os.name != "nt":
@@ -493,17 +497,6 @@ def _write_workspace_file(
     return path
 
 
-def _write_workspace_text(
-    path_text: str,
-    workspace: Path,
-    data: str,
-    overwrite: bool,
-    operation: str,
-    private_file: bool = False,
-) -> Path:
-    return _write_workspace_file(path_text, workspace, data.encode("ascii"), overwrite, operation, private_file)
-
-
 def _write_workspace_stream(
     path_text: str,
     workspace: Path,
@@ -511,12 +504,12 @@ def _write_workspace_stream(
     overwrite: bool,
     operation: str,
     private_file: bool = False,
-    protected_input: Optional[Path] = None,
+    protected_keys: tuple[Path, ...] = (),
     excluded_directory: Optional[Path] = None,
 ) -> tuple[Path, StreamResult]:
     path = _resolve_output_path(path_text, workspace, overwrite)
-    if protected_input is not None:
-        _require_separate_key_output(path, protected_input, operation)
+    for key_path in protected_keys:
+        _require_separate_key_output(path, key_path, operation)
     if excluded_directory is not None and _inside_directory(path, excluded_directory):
         raise AgentCommandError(
             "invalid_path", "Backup output must be outside the source directory.", EXIT_INVALID_INPUT, operation
@@ -748,10 +741,7 @@ def handle_generate_keys(args: argparse.Namespace, workspace: Path) -> int:
 
     public_out = _resolve_output_path(args.public_out, workspace, args.overwrite)
     private_out = _resolve_output_path(args.private_out, workspace, args.overwrite)
-    if public_out == private_out:
-        raise AgentCommandError(
-            "invalid_path", "Public and private output paths must differ.", EXIT_INVALID_INPUT, operation
-        )
+    _require_separate_key_output(public_out, private_out, operation)
 
     with _suppress_library_output():
         public_key, private_key = core.generate_hybrid_keys(kem_component)
@@ -767,14 +757,17 @@ def handle_generate_keys(args: argparse.Namespace, workspace: Path) -> int:
     if not public_pem or not private_pem:
         raise AgentCommandError("key_format_failed", "Could not format generated keys.", EXIT_CRYPTO_FAILURE, operation)
 
-    public_path = _write_workspace_text(args.public_out, workspace, public_pem, args.overwrite, operation)
-    private_path = _write_workspace_text(
+    public_path = _write_workspace_file(
+        args.public_out, workspace, public_pem.encode("ascii"), args.overwrite, operation, protected_key=private_out
+    )
+    private_path = _write_workspace_file(
         args.private_out,
         workspace,
-        private_pem,
+        private_pem.encode("ascii"),
         args.overwrite,
         operation,
         private_file=True,
+        protected_key=public_path,
     )
     return _success(
         operation,
@@ -788,20 +781,32 @@ def handle_generate_keys(args: argparse.Namespace, workspace: Path) -> int:
     )
 
 
-def _require_separate_key_output(output_path: Path, private_path: Path, operation: str) -> None:
+def _require_separate_key_output(output_path: Path, key_path: Path, operation: str) -> None:
     try:
-        same_file = output_path == private_path or output_path.samefile(private_path)
+        # Compare portable names before generation, when neither file may exist yet.
+        same_file = (
+            output_path == key_path
+            or (
+                operation == "generate-keys"
+                and unicodedata.normalize("NFC", output_path.name).casefold()
+                == unicodedata.normalize("NFC", key_path.name).casefold()
+                and output_path.parent.samefile(key_path.parent)
+            )
+            or output_path.samefile(key_path)
+        )
     except FileNotFoundError:
         same_file = False
     except OSError as exc:
         raise AgentCommandError(
             "invalid_path", "Could not inspect output path.", EXIT_INVALID_INPUT, operation
         ) from exc
-    # File identity also covers aliases on case-insensitive filesystems.
     if same_file:
-        raise AgentCommandError(
-            "invalid_path", "Output must differ from the source private key.", EXIT_INVALID_INPUT, operation
+        message = (
+            "Public and private output paths must differ."
+            if operation == "generate-keys"
+            else "Output must differ from the input key."
         )
+        raise AgentCommandError("invalid_path", message, EXIT_INVALID_INPUT, operation)
 
 
 def _key_maintenance_source(args: argparse.Namespace, workspace: Path, operation: str) -> tuple[Path, str]:
@@ -812,7 +817,13 @@ def _key_maintenance_source(args: argparse.Namespace, workspace: Path, operation
 
 
 def _publish_key_result(
-    args: argparse.Namespace, workspace: Path, operation: str, private_path: Path, pem: str, *, private_file: bool
+    args: argparse.Namespace,
+    workspace: Path,
+    operation: str,
+    protected_keys: tuple[Path, ...],
+    pem: str,
+    *,
+    private_file: bool,
 ) -> Path:
     encoded = pem.encode("ascii")
 
@@ -828,7 +839,7 @@ def _publish_key_result(
         args.overwrite,
         operation,
         private_file=private_file,
-        protected_input=private_path,
+        protected_keys=protected_keys,
     )
     return output_path
 
@@ -836,12 +847,17 @@ def _publish_key_result(
 def handle_recover_public_key(args: argparse.Namespace, workspace: Path) -> int:
     operation = "recover-public-key"
     private_path, private_pem = _key_maintenance_source(args, workspace, operation)
+    protected_keys: tuple[Path, ...] = (private_path,)
     comparison_fingerprint = None
     password = _key_password_from_env(args.password_env, operation)
     try:
         with _suppress_library_output():
             if args.compare_public_key is not None:
-                _, comparison_pem = _read_workspace_text(args.compare_public_key, workspace)
+                comparison_path, comparison_pem = _read_workspace_text(args.compare_public_key, workspace)
+                _require_separate_key_output(
+                    _resolve_output_path(args.output, workspace, args.overwrite), comparison_path, operation
+                )
+                protected_keys += (comparison_path,)
                 public_key, kem, key_type = core.load_key_pem(comparison_pem)
                 if public_key is None or kem is None or key_type != "public":
                     raise AgentCommandError(
@@ -857,7 +873,7 @@ def handle_recover_public_key(args: argparse.Namespace, workspace: Path) -> int:
     finally:
         del password
         del private_pem
-    output_path = _publish_key_result(args, workspace, operation, private_path, public_pem, private_file=False)
+    output_path = _publish_key_result(args, workspace, operation, protected_keys, public_pem, private_file=False)
     return _success(
         operation,
         kem=kem,
@@ -884,7 +900,7 @@ def handle_change_key_password(args: argparse.Namespace, workspace: Path) -> int
         del password
         del new_password
         del private_pem
-    output_path = _publish_key_result(args, workspace, operation, private_path, updated_pem, private_file=True)
+    output_path = _publish_key_result(args, workspace, operation, (private_path,), updated_pem, private_file=True)
     return _success(
         operation,
         kem=kem,
@@ -900,7 +916,8 @@ def handle_encrypt(args: argparse.Namespace, workspace: Path) -> int:
     operation = "encrypt"
     with _open_workspace_stream(args.input, workspace, args.max_file_bytes) as (input_path, source):
         public_key_path, public_key_pem = _read_workspace_text(args.public_key, workspace)
-        _resolve_output_path(args.output, workspace, args.overwrite)
+        output_path = _resolve_output_path(args.output, workspace, args.overwrite)
+        _require_separate_key_output(output_path, public_key_path, operation)
         public_key, kem_alg, key_type = core.load_key_pem(public_key_pem)
         if not public_key or not kem_alg or key_type != "public":
             raise AgentCommandError(
@@ -937,6 +954,7 @@ def handle_encrypt(args: argparse.Namespace, workspace: Path) -> int:
                     write_encrypted,
                     args.overwrite,
                     operation,
+                    protected_keys=(public_key_path,),
                 )
         except _STREAM_ERRORS as exc:
             raise _agent_error_from_core(operation, exc) from exc
@@ -1038,6 +1056,7 @@ def handle_backup_directory(args: argparse.Namespace, workspace: Path) -> int:
             "invalid_path", "Backup output must be outside the source directory.", EXIT_INVALID_INPUT, operation
         )
     public_path, public_pem = _read_workspace_text(args.public_key, workspace)
+    _require_separate_key_output(output_path, public_path, operation)
     public_key, kem, key_type = core.load_key_pem(public_pem)
     if public_key is None or kem != cfg.HYBRID_KEM_ALG or key_type != "public":
         raise AgentCommandError(
@@ -1053,14 +1072,14 @@ def handle_backup_directory(args: argparse.Namespace, workspace: Path) -> int:
             def encrypt(sink: BinaryIO) -> core.EncryptedFileMetadata:
                 return streaming.encrypt_stream(archive, sink, public_key, kem, max_file_bytes=args.max_file_bytes)
 
-            # Resolve again immediately before writing; output must never enter the source tree.
-            output_path = _resolve_output_path(args.output, workspace, args.overwrite)
-            if _inside_directory(output_path, input_path):
-                raise AgentCommandError(
-                    "invalid_path", "Backup output must be outside the source directory.", EXIT_INVALID_INPUT, operation
-                )
             output_path, metadata = _write_workspace_stream(
-                args.output, workspace, encrypt, args.overwrite, operation, excluded_directory=input_path
+                args.output,
+                workspace,
+                encrypt,
+                args.overwrite,
+                operation,
+                protected_keys=(public_path,),
+                excluded_directory=input_path,
             )
     except (archives.ArchiveError, OSError) as exc:
         raise _archive_error(operation, exc) from exc
@@ -1125,8 +1144,12 @@ def _load_required_private_key(
     password_env: str,
     workspace: Path,
     operation: str,
+    *,
+    output_path: Optional[Path] = None,
 ) -> tuple[Path, bytes, str]:
     private_key_path, private_key_pem = _read_workspace_text(private_key_path_text, workspace)
+    if output_path is not None:
+        _require_separate_key_output(output_path, private_key_path, operation)
     try:
         key_info = core.inspect_key_pem_strict(private_key_pem)
     except Exception as exc:
@@ -1152,12 +1175,13 @@ def handle_decrypt(args: argparse.Namespace, workspace: Path) -> int:
     ):
         if os.fstat(source.fileno()).st_size == 0:
             raise AgentCommandError("invalid_input", "Encrypted input file is empty.", EXIT_INVALID_INPUT, operation)
-        _resolve_output_path(args.output, workspace, args.overwrite)
+        output_path = _resolve_output_path(args.output, workspace, args.overwrite)
         private_key_path, private_key, kem_alg = _load_required_private_key(
             args.private_key,
             args.password_env,
             workspace,
             operation,
+            output_path=output_path,
         )
 
         def write_decrypted(sink: BinaryIO, key: bytes = private_key) -> core.EncryptedFileMetadata:
@@ -1175,6 +1199,7 @@ def handle_decrypt(args: argparse.Namespace, workspace: Path) -> int:
                     args.overwrite,
                     operation,
                     private_file=True,
+                    protected_keys=(private_key_path,),
                 )
         except _STREAM_ERRORS as exc:
             raise _agent_error_from_core(operation, exc) from exc

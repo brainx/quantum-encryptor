@@ -686,7 +686,8 @@ def test_verify_file_rejects_encrypted_input_above_limit_before_private_key_pars
     assert payload["error_code"] == "file_too_large"
 
 
-def test_generate_keys_uses_password_env_without_printing_key_material(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_generate_keys_uses_password_env_without_printing_key_material(monkeypatch, tmp_path, capsys, overwrite):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(tools.DEFAULT_PASSWORD_ENV, "correct horse battery staple")
     monkeypatch.setattr(tools, "_resolve_backend", lambda _operation, kem_alg=cfg.KEM_ALG: kem_alg)
@@ -705,10 +706,12 @@ def test_generate_keys_uses_password_env_without_printing_key_material(monkeypat
 
     monkeypatch.setattr(core, "save_key_pem", save_key_pem)
 
-    code, payload = _run_agent(
-        ["generate-keys", "--public-out", "agent-public.pem", "--private-out", "agent-private.pem"],
-        capsys,
-    )
+    arguments = ["generate-keys", "--public-out", "agent-public.pem", "--private-out", "agent-private.pem"]
+    if overwrite:
+        (tmp_path / "agent-public.pem").write_bytes(b"old public")
+        (tmp_path / "agent-private.pem").write_bytes(b"old private")
+        arguments.append("--overwrite")
+    code, payload = _run_agent(arguments, capsys)
 
     assert code == tools.EXIT_SUCCESS
     assert payload["private_key_encrypted"] is True
@@ -1129,19 +1132,78 @@ def test_resolve_backend_maps_unsupported_algorithm(monkeypatch):
     assert exc.value.exit_code == tools.EXIT_INVALID_INPUT
 
 
-def test_generate_keys_rejects_same_output_path(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("private_name", ["same.pem", "Same.pem", "linked.pem"])
+def test_generate_keys_rejects_same_output_path(monkeypatch, tmp_path, capsys, private_name):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv(tools.DEFAULT_PASSWORD_ENV, "correct horse battery staple")
     monkeypatch.setattr(tools, "_resolve_backend", lambda _operation, kem_alg=cfg.KEM_ALG: kem_alg)
-    monkeypatch.setattr(core, "generate_oqs_keys", lambda _kem: pytest.fail("key generation should not run"))
+    monkeypatch.setattr(core, "generate_hybrid_keys", lambda _kem: pytest.fail("key generation should not run"))
+    if private_name == "linked.pem":
+        (tmp_path / "same.pem").write_bytes(b"existing")
+        (tmp_path / private_name).hardlink_to(tmp_path / "same.pem")
 
     code, payload = _run_agent(
-        ["generate-keys", "--public-out", "same.pem", "--private-out", "same.pem"],
+        ["generate-keys", "--public-out", "same.pem", "--private-out", private_name, "--overwrite"],
         capsys,
     )
 
     assert code == tools.EXIT_INVALID_INPUT
     assert payload["error_code"] == "invalid_path"
+    if private_name == "linked.pem":
+        assert (tmp_path / "same.pem").read_bytes() == b"existing"
+    else:
+        assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("operation", ["encrypt", "decrypt", "backup-directory", "recover-public-key"])
+@pytest.mark.parametrize("alias", ["direct", "symlink", "hardlink"])
+def test_overwrite_cannot_replace_input_keys(monkeypatch, tmp_path, capsys, operation, alias):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(tools.DEFAULT_PASSWORD_ENV, "correct horse battery staple")
+    key = tmp_path / "key.pem"
+    key.write_text(_valid_private_pem() if operation == "decrypt" else _valid_public_pem())
+    original = key.read_bytes()
+    output = key if alias == "direct" else tmp_path / "alias.pem"
+    if alias == "symlink":
+        output.symlink_to(key.name)
+    elif alias == "hardlink":
+        output.hardlink_to(key)
+
+    if operation == "recover-public-key":
+        (tmp_path / "private.pem").write_text(_valid_private_pem())
+        args = ["--private-key", "private.pem", "--compare-public-key", key.name]
+    else:
+        source = tmp_path / "source"
+        if operation == "backup-directory":
+            source.mkdir()
+        else:
+            source.write_bytes(b"data")
+        args = ["--input", source.name, "--private-key" if operation == "decrypt" else "--public-key", key.name]
+    monkeypatch.setattr(core, "load_key_pem", lambda *_a, **_kw: pytest.fail("must reject before loading key"))
+    code, payload = _run_agent([operation, *args, "--output", output.name, "--overwrite"], capsys)
+    assert code == tools.EXIT_INVALID_INPUT
+    assert payload["error_code"] == "invalid_path"
+    assert key.read_bytes() == original
+    assert output.samefile(key)
+
+
+def test_encrypt_rechecks_output_after_key_loading(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    original = _valid_public_pem()
+    (tmp_path / "key.pem").write_text(original)
+    (tmp_path / "source").write_bytes(b"data")
+
+    def swap_output(*_args):
+        (tmp_path / "output").symlink_to("key.pem")
+        return cfg.KEM_ALG
+
+    monkeypatch.setattr(tools, "_resolve_backend", swap_output)
+    code, payload = _run_agent(
+        ["encrypt", "--input", "source", "--public-key", "key.pem", "--output", "output", "--overwrite"], capsys
+    )
+    assert code == tools.EXIT_INVALID_INPUT
+    assert payload["error_code"] == "invalid_path"
+    assert (tmp_path / "key.pem").read_text() == original
 
 
 @pytest.mark.parametrize("command", ["encrypt", "decrypt", "inspect-file", "verify-file"])

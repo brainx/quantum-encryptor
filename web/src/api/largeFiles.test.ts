@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchHealth } from "./client";
-import { largeFileOperations, type LargeFileJob } from "./largeFiles";
+import { LEAVING_WORKFLOW, largeFileOperations, type LargeFileJob } from "./largeFiles";
 import { READY_HEALTH } from "../test/fixtures";
 
 vi.mock("./client", async (actual) => ({ ...await actual<typeof import("./client")>(), fetchHealth: vi.fn() }));
@@ -24,7 +24,7 @@ class UploadRequest {
 }
 
 beforeEach(() => { vi.mocked(fetchHealth).mockResolvedValue(READY_HEALTH); });
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("large file client", () => {
   it("renews an expired local session only for read-only status", async () => {
@@ -111,8 +111,34 @@ describe("large file client", () => {
     expect(fetchHealth).toHaveBeenCalledTimes(1);
     const [url, init] = fetch.mock.calls[0];
     expect(url).toBe("/api/jobs");
-    expect(init).toMatchObject({ method: "POST", credentials: "same-origin", signal });
+    expect(init).toMatchObject({ method: "POST", credentials: "same-origin", signal: expect.any(AbortSignal) });
     expect([...init.body.entries()]).toEqual([["mode", "encrypt"], ["filename", "report.bin"], ["size", "3"]]);
+  });
+
+  it("does not reserve after leaving during the health check", async () => {
+    const controller = new AbortController();
+    vi.mocked(fetchHealth).mockImplementationOnce(async () => { controller.abort(LEAVING_WORKFLOW); return READY_HEALTH; });
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    await expect(largeFileOperations.create("encrypt", new File(["abc"], "a"), controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(["leave", "cancel"])("bounds an outstanding reservation on %s", async (action) => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const fetch = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init.signal!.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+    }));
+    vi.stubGlobal("fetch", fetch);
+    const pending = largeFileOperations.create("encrypt", new File(["abc"], "a"), controller.signal);
+    const stopped = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort(action === "leave" ? LEAVING_WORKFLOW : undefined);
+    expect(fetch.mock.calls[0][1].signal?.aborted).toBe(action === "cancel");
+    await vi.advanceTimersByTimeAsync(5000);
+    await stopped;
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it.each([403, 429, 500])("never replays a rejected reservation (%s)", async (status) => {
@@ -150,7 +176,7 @@ describe("large file client", () => {
     expect(UploadRequest.last.send).toHaveBeenCalledTimes(1);
   });
 
-  it("sends credentials only to start and protects status/cancel/clear with POST", async () => {
+  it("sends credentials only to start and protects status and cleanup with POST", async () => {
     const fetch = vi.fn().mockImplementation(() => Promise.resolve(json({ ok: true, job })));
     vi.stubGlobal("fetch", fetch);
     const key = new File(["PEM"], "private.pem");
@@ -162,11 +188,21 @@ describe("large file client", () => {
     await largeFileOperations.status(job.id, signal);
     await largeFileOperations.cancel(job.id, signal);
     await largeFileOperations.clear(job.id, signal);
+    await largeFileOperations.abandon(job.id, signal);
+    expect(fetch.mock.calls[4][0]).toBe("/api/jobs/opaque-id/abandon");
     for (const [url, init] of fetch.mock.calls.slice(1)) {
-      expect(url).toMatch(/\/(status|cancel|clear)$/);
+      expect(url).toMatch(/\/(status|cancel|clear|abandon)$/);
       expect(init).toEqual({ method: "POST", credentials: "same-origin", signal,
         ...(url.endsWith("/status") ? {} : { keepalive: true }) });
     }
+  });
+
+  it.each([null, {}, { ok: false }, { ok: "true" }])("requires explicit cleanup acknowledgement for %j", async (body) => {
+    const fetch = vi.fn().mockImplementation(() => Promise.resolve(json(body)));
+    vi.stubGlobal("fetch", fetch);
+    await expect(largeFileOperations.clear(job.id)).rejects.toMatchObject({ code: "invalid_cleanup" });
+    await expect(largeFileOperations.abandon(job.id)).rejects.toMatchObject({ code: "invalid_cleanup" });
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("returns job_expired and rejects malformed job snapshots", async () => {
