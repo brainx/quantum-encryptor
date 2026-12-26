@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "../api/client";
+import type { EncryptionKeys } from "../api/contracts";
 import { isAbortError, safeOperationError } from "../api/errors";
 import { LEAVING_WORKFLOW, largeFileOperations, type LargeFileJob, type LargeFileMode, type LargeFileOperations } from "../api/largeFiles";
 import { readLargeFileRecovery, removeLargeFileRecovery, saveLargeFileRecovery } from "../lib/largeFileRecovery";
@@ -8,7 +9,7 @@ type Run = {
   controller: AbortController;
   job: LargeFileJob | null;
   mode: LargeFileMode;
-  credentials: { key: File; password: string } | null;
+  credentials: { key: EncryptionKeys; password: string } | null;
   cancelled: boolean;
   epoch: number;
   cleanupRequested: boolean;
@@ -232,7 +233,7 @@ export function useLargeFileJob(operations: LargeFileOperations = largeFileOpera
     if (current(run)) accept(run, next);
   }
 
-  async function start(mode: LargeFileMode, file: File, key: File, password: string, expectedRecipientFingerprint?: string) {
+  async function start(mode: LargeFileMode, file: File, key: EncryptionKeys, password: string, expectedRecipientFingerprint?: string) {
     if (!mounted.current || active.current || pendingRecoveryId.current || changing.current) return;
     const run: Run = { controller: new AbortController(), job: null, mode, credentials: { key, password }, cancelled: false, epoch: 0, cleanupRequested: false, cleanupPromise: null, recoverable: false };
     active.current = run;

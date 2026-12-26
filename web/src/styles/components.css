@@ -8,7 +8,8 @@ button {
   background: var(--color-action);
   color: var(--color-action-text);
   font-weight: 700;
-  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+  /* Switch foreground and background together so enabled actions stay legible. */
+  transition: border-color var(--transition-fast);
 }
 
 button:hover:not(:disabled) {
@@ -202,12 +203,73 @@ button:disabled {
 }
 
 .encryption-form,
+.recipient-fields,
+.recipient-row,
 .decryption-form,
 .workflow-review,
 .output-filename-field,
 .review-list {
   display: grid;
   gap: var(--space-3);
+}
+
+.recipient-fields,
+.recipient-row {
+  min-width: 0;
+}
+
+.recipient-row {
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.recipient-group {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  align-items: start;
+}
+
+.recipient-group > :not(.recipient-row) {
+  grid-column: 1 / -1;
+}
+
+.recipient-group .review-list > div {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+}
+
+.recipient-group .recipient-fingerprint-input {
+  min-height: calc(4.5em + var(--space-2) * 2 + 2px);
+}
+
+.recipient-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.recipient-summary p {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.recipient-summary .field-hint {
+  margin-top: var(--space-2);
+}
+
+.recipient-summary strong {
+  color: var(--color-text);
+}
+
+.recipient-fields button {
+  justify-self: start;
+  background: transparent;
+  color: var(--color-text);
+}
+
+.recipient-fields button:hover:not(:disabled) {
+  border-color: var(--color-text-muted);
+  background: var(--color-surface-raised);
 }
 
 .workflow-review {
@@ -265,9 +327,21 @@ button:disabled {
   overflow-wrap: anywhere;
 }
 
+.recipient-row .fingerprint,
+.recipient-row .recipient-fingerprint-input {
+  font-family: ui-monospace, monospace;
+  word-break: break-all;
+}
+
 @media (max-width: 560px) {
   .output-filename-field .recipient-fingerprint-input {
     min-height: calc(4.5em + var(--space-2) * 2 + 2px);
+  }
+}
+
+@media (max-width: 360px) {
+  .output-filename-field .recipient-fingerprint-input {
+    min-height: calc(6em + var(--space-2) * 2 + 2px);
   }
 }
 

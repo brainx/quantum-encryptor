@@ -15,6 +15,8 @@ from typing import Any, BinaryIO, Callable
 
 from starlette.concurrency import run_in_threadpool
 
+from api_recipients import MultiRecipients, load_recipients, recipient_metadata
+from api_uploads import ApiError
 from api_worker import CryptoLease, CryptoWorker, finish_owned
 from crypto_config import cfg
 import crypto_core as core
@@ -258,13 +260,15 @@ class JobStore:
     def start(
         self,
         job: FileJob,
-        pem: str,
+        pem: str | MultiRecipients,
         password: str,
         output_filename: str,
         expected_recipient_fingerprint: str | None = None,
     ) -> None:
         if job.state != "ready":
             raise JobError(409, "invalid_job_state", "Upload a complete file before starting this job.")
+        if isinstance(pem, MultiRecipients) and job.mode != "encrypt":
+            raise JobError(400, "invalid_key", "Provide a single private key.")
         if expected_recipient_fingerprint is not None:
             core.validate_recipient_fingerprint(expected_recipient_fingerprint)
             if job.mode != "encrypt":
@@ -279,61 +283,75 @@ class JobStore:
     def _process(
         self,
         job: FileJob,
-        pem: str,
+        pem: str | MultiRecipients,
         password: str,
         output_filename: str,
         expected_recipient_fingerprint: str | None = None,
     ) -> None:
         if job.cancel.is_set():
             raise stream.OperationCancelled()
+        if job.input is None:
+            raise RuntimeError("Input storage is unavailable.")
+        if job.mode == "encrypt":
+            if isinstance(pem, str) and core.inspect_key_pem_strict(pem).get("key_type") != "public":
+                raise JobError(400, "invalid_key", "Choose the appropriate supported key for this operation.")
+            recipients = load_recipients(pem, expected_recipient_fingerprint)
+            job.output = tempfile.TemporaryFile(mode="w+b", buffering=0)
+            stream.encrypt_stream(
+                job.input,
+                job.output,
+                recipients,
+                cfg.HYBRID_KEM_ALG,
+                progress=job.progress,
+                cancelled=job.cancel.is_set,
+            )
+        else:
+            if not isinstance(pem, str):
+                raise JobError(400, "invalid_key", "Provide a single private key.")
+            self._process_private(job, job.input, pem, password)
+        if job.output is not None:
+            job.result = {"filename": output_filename, "bytes": job.output.tell()}
+            job.output.seek(0)
+
+    @staticmethod
+    def _process_private(job: FileJob, source: BinaryIO, pem: str, password: str) -> None:
         info = core.inspect_key_pem_strict(pem)
-        expected_type = "public" if job.mode == "encrypt" else "private"
-        if info.get("key_type") != expected_type:
+        if info.get("key_type") != "private":
             raise JobError(400, "invalid_key", "Choose the appropriate supported key for this operation.")
-        raw, algorithm, key_type = core.load_key_pem(pem, password if expected_type == "private" else None)
-        if raw is None or algorithm is None or key_type != expected_type:
+        raw, algorithm, key_type = core.load_key_pem(pem, password)
+        if raw is None or algorithm is None or key_type != "private":
             raise JobError(400, "private_key_failed", "Could not unlock the private key. Check its password and file.")
         try:
-            if expected_recipient_fingerprint is not None:
-                core.verify_recipient_fingerprint(raw, algorithm, expected_recipient_fingerprint)
-            if job.input is None:
-                raise RuntimeError("Input storage is unavailable.")
             if job.mode == "verify":
                 metadata = stream.verify_stream(
-                    job.input, raw, expected_kem_alg=algorithm, progress=job.progress, cancelled=job.cancel.is_set
+                    source, raw, expected_kem_alg=algorithm, progress=job.progress, cancelled=job.cancel.is_set
                 )
                 job.verification = {
                     "ok": True,
                     "verified": True,
                     "kem": metadata.kem_alg,
                     "formatVersion": metadata.version,
+                    **recipient_metadata(metadata),
                     "bytesVerified": metadata.encrypted_payload_bytes - cfg.AES_TAG_BYTES,
                     "publicKeyFingerprint": core.get_private_key_public_fingerprint(raw, algorithm),
                 }
             else:
                 job.output = tempfile.TemporaryFile(mode="w+b", buffering=0)
-                if job.mode == "encrypt":
-                    stream.encrypt_stream(
-                        job.input, job.output, raw, algorithm, progress=job.progress, cancelled=job.cancel.is_set
-                    )
-                else:
-                    stream.decrypt_stream(
-                        job.input,
-                        job.output,
-                        raw,
-                        expected_kem_alg=algorithm,
-                        progress=job.progress,
-                        cancelled=job.cancel.is_set,
-                    )
-                job.result = {"filename": output_filename, "bytes": job.output.tell()}
-                job.output.seek(0)
+                stream.decrypt_stream(
+                    source,
+                    job.output,
+                    raw,
+                    expected_kem_alg=algorithm,
+                    progress=job.progress,
+                    cancelled=job.cancel.is_set,
+                )
         finally:
             del raw
 
     async def _execute(
         self,
         job: FileJob,
-        pem: str,
+        pem: str | MultiRecipients,
         password: str,
         output_filename: str,
         expected_recipient_fingerprint: str | None = None,
@@ -353,7 +371,7 @@ class JobStore:
             job.state = "cancelled"
         except Exception as exc:
             job.state = "failed"
-            if isinstance(exc, JobError):
+            if isinstance(exc, (JobError, ApiError)):
                 code, message = exc.code, exc.message
             elif isinstance(exc, core.InvalidRecipientFingerprintError):
                 code, message = "invalid_recipient_fingerprint", "Provide the complete canonical recipient fingerprint."

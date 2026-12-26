@@ -9,20 +9,25 @@ export type FilePickerProps = {
   file: File | null;
   error?: string;
   disabled?: boolean;
-  onFile: (file: File | null) => void;
-};
+} & (
+  | { onFile: (file: File | null) => void; onFiles?: never }
+  | { onFiles: (files: File[]) => void; onFile?: never; multiple: boolean }
+);
 
-export function FilePicker({ id, label, hint, accept, file, error, disabled = false, onFile }: FilePickerProps) {
+export function FilePicker(props: FilePickerProps) {
+  const { id, label, hint, accept, file, error, disabled = false, onFile, onFiles } = props;
+  const multiple = props.onFiles && props.multiple;
   const descriptionId = `${id}-description`;
   const errorId = `${id}-error`;
   const describedBy = error ? `${descriptionId} ${errorId}` : descriptionId;
 
   function selectFile(event: ChangeEvent<HTMLInputElement>) {
     if (disabled) return;
-    const selectedFile = event.currentTarget.files?.item(0) ?? null;
+    const selection = Array.from(event.currentTarget.files ?? []);
     // Selection lives in the parent, so allow choosing this file again after a drop.
     event.currentTarget.value = "";
-    onFile(selectedFile);
+    if (onFiles) onFiles(selection);
+    else onFile(selection[0] ?? null);
   }
 
   function allowDrop(event: DragEvent<HTMLLabelElement>) {
@@ -32,7 +37,8 @@ export function FilePicker({ id, label, hint, accept, file, error, disabled = fa
   function dropFile(event: DragEvent<HTMLLabelElement>) {
     event.preventDefault();
     if (disabled) return;
-    onFile(event.dataTransfer.files.item(0) ?? null);
+    if (onFiles) onFiles(Array.from(event.dataTransfer.files));
+    else onFile(event.dataTransfer.files.item(0) ?? null);
   }
 
   return (
@@ -44,7 +50,7 @@ export function FilePicker({ id, label, hint, accept, file, error, disabled = fa
         onDrop={dropFile}
       >
         <span className="file-picker-label">{label}</span>
-        <span className="file-picker-prompt">Choose a file or drop it here</span>
+        <span className="file-picker-prompt">{multiple ? "Choose keys or drop them here" : "Choose a file or drop it here"}</span>
         <span className="file-picker-selection">
           {file ? `${file.name} · ${formatBytes(file.size)}` : hint}
         </span>
@@ -55,6 +61,7 @@ export function FilePicker({ id, label, hint, accept, file, error, disabled = fa
           className="file-picker-input"
           disabled={disabled}
           id={id}
+          multiple={multiple}
           onChange={selectFile}
           type="file"
         />

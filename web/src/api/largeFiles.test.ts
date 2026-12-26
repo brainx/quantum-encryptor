@@ -27,6 +27,23 @@ beforeEach(() => { vi.mocked(fetchHealth).mockResolvedValue(READY_HEALTH); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("large file client", () => {
+  it("requires a fresh multi-recipient capability and submits each key with its own fingerprint", async () => {
+    const fetch = vi.fn().mockResolvedValue(json({ ok: true, job }));
+    vi.stubGlobal("fetch", fetch);
+    const recipients = ["a", "b"].map(name => ({
+      file: new File(["PEM"], `${name}.pem`), fingerprint: `QE1-SHA3-256:${name.repeat(64)}`
+    }));
+    const signal = new AbortController().signal;
+    await expect(largeFileOperations.start(job.id, { recipients }, "", signal)).rejects.toMatchObject({ code: "multi_recipient_unsupported" });
+    expect(fetch).not.toHaveBeenCalled();
+    vi.mocked(fetchHealth).mockResolvedValue({ ...READY_HEALTH, maxRecipients: 16, multiRecipientFormatVersion: 5 });
+    await largeFileOperations.start(job.id, { recipients }, "", signal);
+    const form: FormData = fetch.mock.calls[0][1].body;
+    expect(form.has("key")).toBe(false);
+    expect(form.getAll("recipient_key")).toEqual(recipients.map(recipient => recipient.file));
+    expect(form.getAll("expected_recipient_fingerprint")).toEqual(recipients.map(recipient => recipient.fingerprint));
+  });
+
   it("renews an expired local session only for read-only status", async () => {
     const fetch = vi.fn().mockResolvedValueOnce(json({ error_code: "missing_api_token", message: "Expired session" }, 403))
       .mockResolvedValueOnce(json({ error_code: "job_expired", message: "The old job is gone" }, 410));

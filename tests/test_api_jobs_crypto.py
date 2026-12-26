@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import x25519
 
 import api_jobs as jobs
+from api_recipients import MultiRecipients
 from api_worker import CryptoWorker
 from crypto_config import cfg
 import crypto_core as core
@@ -324,3 +325,52 @@ def test_native_job_encrypt_decrypt_and_verify_round_trip(temporary_files):
     material = _material(public, private)
     for mode in ("encrypt", "decrypt", "verify"):
         asyncio.run(_successful_operation(mode, material))
+
+
+def test_native_multi_recipient_jobs_encrypt_once_and_authenticate_both_keys(temporary_files):
+    if not core.is_kem_available(cfg.KEM_ALG):
+        pytest.skip("Native ML-KEM-768 is unavailable.")
+    recipients = []
+    for _ in range(2):
+        public, private = core.generate_hybrid_keys()
+        assert public and private
+        recipients.append(_material(public, private))
+
+    async def scenario():
+        store = jobs.JobStore(CryptoWorker())
+        try:
+            job = await _ready(store, "encrypt", PLAINTEXT)
+            entries = tuple(
+                (material.public_pem, core.get_public_key_fingerprint(material.public, cfg.HYBRID_KEM_ALG))
+                for material in recipients
+            )
+            store.start(job, MultiRecipients(entries), "", "result.pqc")
+            await asyncio.wait_for(job.task, 10)
+            assert job.state == "complete"
+            encrypted = job.output.read()
+            store.abandon(job.id)
+            for material in recipients:
+                job = await _ready(store, "verify", encrypted)
+                snapshot = await _finish(store, job, material.private_pem)
+                assert snapshot["verification"]["verified"] is True
+                assert snapshot["verification"]["formatVersion"] == 5
+                assert snapshot["verification"]["recipientCount"] == 2
+                assert job.output is None
+                store.abandon(job.id)
+                job = await _ready(store, "decrypt", encrypted)
+                await _finish(store, job, material.private_pem)
+                assert job.state == "complete" and job.output.read() == PLAINTEXT
+                store.abandon(job.id)
+            public, private = core.generate_hybrid_keys()
+            assert public and private
+            outsider = _material(public, private)
+            for mode in ("decrypt", "verify"):
+                job = await _ready(store, mode, encrypted)
+                snapshot = await _finish(store, job, outsider.private_pem)
+                assert snapshot["state"] == "failed" and snapshot["error"]["code"] == "operation_failed"
+                assert job.output is None and "result" not in snapshot and "verification" not in snapshot
+                store.abandon(job.id)
+        finally:
+            await store.close()
+
+    asyncio.run(scenario())

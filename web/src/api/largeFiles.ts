@@ -1,5 +1,5 @@
-import { ApiError, assertRecipientFingerprintSupport, fetchHealth } from "./client";
-import type { FileVerification } from "./contracts";
+import { ApiError, appendKeyFields, assertRecipientFingerprintSupport, fetchHealth } from "./client";
+import type { EncryptionKeys, FileVerification } from "./contracts";
 
 export type LargeFileMode = "encrypt" | "decrypt" | "verify";
 export type LargeFileState = "awaiting_upload" | "uploading" | "ready" | "running" | "cancelling" | "complete" | "failed" | "cancelled";
@@ -18,7 +18,7 @@ export type LargeFileJob = {
 export type LargeFileOperations = {
   create: (mode: LargeFileMode, file: File, signal: AbortSignal) => Promise<LargeFileJob>;
   upload: (id: string, file: File, progress: (loaded: number, total: number) => void, signal: AbortSignal) => Promise<LargeFileJob>;
-  start: (id: string, key: File, password: string, signal: AbortSignal, expectedRecipientFingerprint?: string) => Promise<LargeFileJob>;
+  start: (id: string, key: EncryptionKeys, password: string, signal: AbortSignal, expectedRecipientFingerprint?: string) => Promise<LargeFileJob>;
   status: (id: string, signal?: AbortSignal) => Promise<LargeFileJob>;
   cancel: (id: string, signal?: AbortSignal) => Promise<LargeFileJob>;
   clear: (id: string, signal?: AbortSignal) => Promise<{ ok: true }>;
@@ -124,16 +124,15 @@ export const largeFileOperations: LargeFileOperations = {
     });
   },
   async start(id, key, password, signal, expectedRecipientFingerprint) {
-    if (expectedRecipientFingerprint !== undefined) {
+    const form = new FormData();
+    const fingerprintCount = appendKeyFields(form, "key", key, expectedRecipientFingerprint);
+    if (fingerprintCount) {
       signal.throwIfAborted();
       const health = await fetchHealth();
       signal.throwIfAborted();
-      assertRecipientFingerprintSupport(health);
+      assertRecipientFingerprintSupport(health, fingerprintCount);
     }
-    const form = new FormData();
-    form.append("key", key);
     form.append("password", password);
-    if (expectedRecipientFingerprint !== undefined) form.append("expected_recipient_fingerprint", expectedRecipientFingerprint);
     const response = await fetch(jobUrl(id, "start"), { method: "POST", body: form, credentials: "same-origin", signal });
     return jobPayload(await parseResponse(response) as { job: LargeFileJob; ok: boolean });
   },

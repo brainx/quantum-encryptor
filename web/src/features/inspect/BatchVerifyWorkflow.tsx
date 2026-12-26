@@ -146,7 +146,8 @@ export function BatchVerifyWorkflow({ health, inspect, verify = verifyFile, save
         <ul className="batch-file-list" aria-label="File verification results">
           {items.map((item) => <li key={item.id}><div className="batch-file-name">
             <strong>{item.file.name}</strong><span>{STATUS_LABELS[item.status]}</span>
-            {item.result && <><small>{item.result.bytesVerified.toLocaleString()} bytes authenticated · Format {item.result.formatVersion} · {item.result.kem}</small>
+            {item.result && <><small>{item.result.bytesVerified.toLocaleString()} bytes authenticated · Format {item.result.formatVersion} · {item.result.kem}
+              {item.result.recipientCount && ` · ${item.result.recipientCount} recipients`}</small>
               <span className="fingerprint">{item.result.publicKeyFingerprint}</span></>}
             {item.error && <p className="field-error" role="alert">{item.error}</p>}
           </div></li>)}

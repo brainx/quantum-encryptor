@@ -193,6 +193,34 @@ def main() -> None:
         )
         assert not (root / rejected).exists()
 
+        second_public = str(relative / "second-public.pem")
+        second_private = str(relative / "second-private.pem")
+        second = run("generate-keys", "--public-out", second_public, "--private-out", second_private)
+        recipients = (
+            "--public-key",
+            public,
+            "--public-key",
+            second_public,
+            "--expected-recipient-fingerprint",
+            generated["public_key_fingerprint"],
+            "--expected-recipient-fingerprint",
+            second["public_key_fingerprint"],
+        )
+        shared = str(relative / "shared.pqc")
+        result = run("encrypt", "--input", str(relative / "documents" / "notes.txt"), *recipients, "--output", shared)
+        assert result["format_version"] == 5 and result["recipient_count"] == 2
+        for key in (private, second_private):
+            report = run("verify-file", "--input", shared, "--private-key", key)
+            assert report["recipient_count"] == 2 and report["bytes_verified"] == (folder / "notes.txt").stat().st_size
+        shared_backup = str(relative / "shared-backup.pqc")
+        shared_restore = str(relative / "shared-restore")
+        run("backup-directory", "--input", str(relative / "documents"), *recipients, "--output", shared_backup)
+        restored_report = run(
+            "restore-directory", "--input", shared_backup, "--private-key", second_private, "--output", shared_restore
+        )
+        assert restored_report["recipient_count"] == 2
+        assert digest(root / shared_restore / "notes.txt") == digest(folder / "notes.txt")
+
         peak_mib = None
         if sys.platform in {"darwin", "linux"}:
             import resource
@@ -209,6 +237,7 @@ def main() -> None:
                     "public_key_recovered": True,
                     "private_key_password_changed": True,
                     "directory_backup_restored": True,
+                    "multi_recipient_file_and_backup": True,
                 }
             )
         )

@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import type { EncryptFileOperation } from "../../api";
+import type { EncryptFileOperation, EncryptionKeys } from "../../api";
 import { safeOperationError } from "../../api/errors";
 import { MAX_BATCH_FILES, sanitizeBatchFilename, uniqueBatchFilenames, useBatchFiles, type BatchFileItem } from "../../hooks/useBatchFiles";
 
@@ -15,7 +15,7 @@ function encryptionError(error: unknown): string {
 
 export function useBatchEncryption(encrypt: EncryptFileOperation) {
   const { items, busy, start: startFiles, cancel, clear } = useBatchFiles(encryptionError);
-  const start = useCallback((files: readonly File[], publicKey: File, expectedRecipientFingerprint?: string) => {
+  const start = useCallback((files: readonly File[], publicKey: EncryptionKeys, expectedRecipientFingerprint?: string) => {
     if (files.length === 0 || files.length > MAX_BATCH_FILES) return;
     const names = uniqueBatchFilenames(files.map((file) => `${sanitizeBatchFilename(file.name)}.pqc`));
     startFiles(

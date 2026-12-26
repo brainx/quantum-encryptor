@@ -48,6 +48,32 @@ async function prepare(user: ReturnType<typeof userEvent.setup>, mode: LargeFile
 }
 
 describe("LargeFilesWorkflow", () => {
+  it("pins all recipients when starting an upload and resets the group on cleanup", async () => {
+    const user = userEvent.setup();
+    const api = operations();
+    const other = `QE1-SHA3-256:${"b".repeat(64)}`;
+    const inspectKeys = vi.fn().mockResolvedValueOnce(publicInspection).mockResolvedValueOnce({
+      ...publicInspection, keyInfo: { ...publicInspection.keyInfo, public_key_fingerprint: other }
+    });
+    const groupHealth = { ...health, maxRecipients: 16, multiRecipientFormatVersion: 5 };
+    render(<LargeFilesWorkflow health={groupHealth} operations={api} inspect={inspectKeys} />);
+    const { key } = await prepare(user);
+    await user.click(screen.getByRole("button", { name: "Add recipient" }));
+    const submit = screen.getByRole("button", { name: "Encrypt large file" });
+    expect(submit).toBeDisabled();
+    const second = new File(["second"], "second.pem");
+    await user.upload(screen.getByLabelText("Recipient 2 public key"), second);
+    await screen.findByText(other);
+    await user.click(submit);
+    await screen.findByRole("button", { name: "Download result" });
+    expect(api.start).toHaveBeenCalledWith("job-one", {
+      recipients: [{ file: key, fingerprint }, { file: second, fingerprint: other }]
+    }, "", expect.any(AbortSignal));
+    await user.click(screen.getByRole("button", { name: "Clear temporary files" }));
+    await waitFor(() => expect(screen.queryByLabelText("Recipient 2 public key")).not.toBeInTheDocument());
+    expect(screen.queryByText(fingerprint)).not.toBeInTheDocument();
+  });
+
   it("revalidates a saved decrypted result even when the crypto backend is unavailable", async () => {
     sessionStorage.setItem(LARGE_FILE_RECOVERY_KEY, recoveryId);
     const api = operations("decrypt");

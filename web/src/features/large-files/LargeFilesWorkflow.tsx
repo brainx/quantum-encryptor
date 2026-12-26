@@ -5,12 +5,13 @@ import { ActionButton } from "../../components/ActionButton";
 import { FilePicker } from "../../components/FilePicker";
 import { Notice } from "../../components/Notice";
 import { PasswordField } from "../../components/PasswordField";
-import { RecipientFingerprintField } from "../../components/RecipientFingerprintField";
+import { RecipientFields } from "../../components/RecipientFields";
+import { useRecipients } from "../../hooks/useRecipients";
 import { WorkflowLayout } from "../../components/WorkflowLayout";
 import { useKeyInspection } from "../../hooks/useKeyInspection";
 import { terminalJob, useLargeFileJob } from "../../hooks/useLargeFileJob";
 import { formatBytes } from "../../lib/format";
-import { isPublicKeyFingerprint, recipientFingerprintError } from "../../lib/recipientFingerprint";
+import { isPublicKeyFingerprint, validRecipientCount } from "../../lib/recipientFingerprint";
 
 export type LargeFilesWorkflowProps = {
   health: Health;
@@ -31,7 +32,7 @@ export function LargeFilesWorkflow({ health, inspect, operations = largeFileOper
   const [selectedMode, setMode] = useState<LargeFileMode>("encrypt");
   const [file, setFile] = useState<File | null>(null);
   const [key, setKey] = useState<File | null>(null);
-  const [expectedFingerprint, setExpectedFingerprint] = useState("");
+  const recipients = useRecipients(health, inspect, () => setDownloadError(null));
   const [password, setPassword] = useState("");
   const [downloadRequested, setDownloadRequested] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
@@ -44,14 +45,9 @@ export function LargeFilesWorkflow({ health, inspect, operations = largeFileOper
     ? `This file exceeds the ${formatBytes(maxBytes)} limit.` : null;
   const keyError = key && key.size > health.maxPemBytes ? `This key exceeds the ${formatBytes(health.maxPemBytes)} limit.` : null;
   const inspection = useKeyInspection(available ? key : null, health.maxPemBytes, inspect);
-  const publicKey = inspection.result?.ok && inspection.result.keyInfo.key_type === "public" &&
-    inspection.result.keyInfo.kem === health.kem && isPublicKeyFingerprint(inspection.result.keyInfo.public_key_fingerprint);
   const privateKey = inspection.result?.ok && inspection.result.keyInfo.key_type === "private" &&
     inspection.result.keyInfo.private_key_encrypted === true;
-  const validKey = mode === "encrypt" ? publicKey : privateKey;
-  const fingerprint = publicKey ? inspection.result?.keyInfo.public_key_fingerprint : null;
-  const fingerprintError = mode === "encrypt"
-    ? recipientFingerprintError(expectedFingerprint, fingerprint, health.supportsRecipientFingerprint === true) : null;
+  const validKey = mode === "encrypt" ? Boolean(recipients.keys) : privateKey && Boolean(password);
   const snapshot = job.job;
   const locked = Boolean(snapshot || job.stage || job.restoring || job.recoveryPending);
   const pending = Boolean(job.stage || job.restoring || job.recoveryPending || (snapshot && (!terminalJob(snapshot) ||
@@ -62,14 +58,14 @@ export function LargeFilesWorkflow({ health, inspect, operations = largeFileOper
   };
   const backendCapability = mode === "encrypt" ? health.capabilities.encrypt : health.capabilities.decrypt;
   const ready = available && backendCapability.available && !locked && file && !fileError && !keyError &&
-    validKey && !inspection.loading && !inspection.error && !fingerprintError && (mode === "encrypt" || Boolean(password));
+    validKey && !inspection.loading && !inspection.error;
   const terminal = snapshot ? terminalJob(snapshot) : false;
   const progress = job.stage === "uploading" ? job.uploadBytes : snapshot?.processedBytes ?? 0;
   const total = job.stage === "uploading" ? file?.size ?? 0 : snapshot?.totalBytes ?? 0;
   const progressLabel = job.stage === "uploading" ? "Upload progress" : "Operation progress";
   const verification = snapshot?.verification;
   const validVerification = snapshot?.mode === "verify" && verification?.ok && verification.verified === true &&
-    Number.isSafeInteger(verification.bytesVerified) && verification.bytesVerified >= 0 &&
+    validRecipientCount(verification) && Number.isSafeInteger(verification.bytesVerified) && verification.bytesVerified >= 0 &&
     verification.bytesVerified <= (limits?.maxPlaintextBytes ?? 0) && isPublicKeyFingerprint(verification.publicKeyFingerprint);
   const validResult = snapshot?.result && typeof snapshot.result.filename === "string" && snapshot.result.filename.length > 0 &&
     Number.isSafeInteger(snapshot.result.bytes) && snapshot.result.bytes >= 0;
@@ -81,21 +77,22 @@ export function LargeFilesWorkflow({ health, inspect, operations = largeFileOper
 
   function selectMode(next: LargeFileMode) {
     if (locked) return;
-    setMode(next); setFile(null); setKey(null); setPassword(""); setExpectedFingerprint(""); setDownloadError(null); setDownloadRequested(false);
+    setMode(next); setFile(null); setKey(null); setPassword(""); recipients.reset(); setDownloadError(null); setDownloadRequested(false);
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!ready || !file || !key) return;
+    const keys = mode === "encrypt" ? recipients.keys : key;
+    if (!ready || !file || !keys) return;
     const secret = password;
     setPassword(""); setDownloadError(null); setDownloadRequested(false);
-    void job.start(mode, file, key, secret, mode === "encrypt" ? expectedFingerprint.trim() || undefined : undefined);
+    void job.start(mode, file, keys, secret, mode === "encrypt" ? recipients.expected : undefined);
   }
 
   async function clear() {
     if (await job.clear()) {
       setMode(mode);
-      setFile(null); setKey(null); setPassword(""); setExpectedFingerprint(""); setDownloadError(null); setDownloadRequested(false);
+      setFile(null); setKey(null); setPassword(""); recipients.reset(); setDownloadError(null); setDownloadRequested(false);
     }
   }
 
@@ -122,24 +119,18 @@ export function LargeFilesWorkflow({ health, inspect, operations = largeFileOper
           <FilePicker id="large-file-input" label={mode === "encrypt" ? "File to encrypt" : "Encrypted file"}
             file={file} disabled={locked} error={fileError ?? undefined} hint={`One file, up to ${formatBytes(maxBytes ?? 0)}`}
             onFile={(next) => { if (!locked) { setFile(next); setPassword(""); setDownloadError(null); } }} />
-          <FilePicker id="large-file-key" label={mode === "encrypt" ? "Recipient public key" : "Private key"}
-            file={key} disabled={locked} error={keyError ?? undefined} accept=".pem,application/x-pem-file"
-            hint={`PEM key, up to ${formatBytes(health.maxPemBytes)}`}
-            onFile={(next) => { if (!locked) { setKey(next); setPassword(""); setDownloadError(null); } }} />
-          {inspection.loading && <p role="status">Inspecting key.</p>}
-          {inspection.error && !keyError && <Notice kind="error">The key could not be inspected. Check its format and size.</Notice>}
-          {inspection.result && !validKey && <Notice kind="error">{mode === "encrypt"
-            ? "Choose a supported public key for the current encryption algorithm, with its complete fingerprint."
-            : "Choose a supported encrypted private key."}</Notice>}
-          {publicKey && mode === "encrypt" && <section aria-label="Recipient key review">
-            <p>Recipient public-key fingerprint</p><p className="fingerprint">{inspection.result?.keyInfo.public_key_fingerprint}</p>
-            <p>Compare this complete fingerprint over a separate trusted channel before encrypting.</p>
-          </section>}
-          {mode === "encrypt" && <RecipientFingerprintField id="large-file-expected-fingerprint" value={expectedFingerprint} actual={fingerprint}
-            supported={health.supportsRecipientFingerprint === true} disabled={locked} onChange={setExpectedFingerprint} />}
-          {privateKey && mode !== "encrypt" && <p>Supported encrypted private key; match not yet verified</p>}
-          {mode !== "encrypt" && <PasswordField id="large-file-password" label="Private key password" autoComplete="current-password"
-            disabled={locked} value={password} onChange={(value) => { if (!locked) setPassword(value); }} />}
+          {mode === "encrypt" ?
+            <RecipientFields id="large-file" recipients={recipients} disabled={locked} maxPemBytes={health.maxPemBytes} /> : <>
+              <FilePicker id="large-file-key" label="Private key" file={key} disabled={locked}
+                error={keyError ?? undefined} accept=".pem,application/x-pem-file" hint={`PEM key, up to ${formatBytes(health.maxPemBytes)}`}
+                onFile={(next) => { if (!locked) { setKey(next); setPassword(""); setDownloadError(null); } }} />
+              {inspection.loading && <p role="status">Inspecting key.</p>}
+              {inspection.error && !keyError && <Notice kind="error">The key could not be inspected. Check its format and size.</Notice>}
+              {inspection.result && !privateKey && <Notice kind="error">Choose a supported encrypted private key.</Notice>}
+              {privateKey && <p>Supported encrypted private key; match not yet verified</p>}
+              <PasswordField id="large-file-password" label="Private key password" autoComplete="current-password"
+                disabled={locked} value={password} onChange={(value) => { if (!locked) setPassword(value); }} />
+            </>}
           {!backendCapability.available && <Notice kind="warning">{backendCapability.reason || "The post-quantum backend is not ready."}</Notice>}
           <label className="recovery-choice">
             <input type="checkbox" checked={job.recoveryEnabled} disabled={locked}
@@ -176,7 +167,9 @@ export function LargeFilesWorkflow({ health, inspect, operations = largeFileOper
           {!terminal && !job.recoveryPending && job.stage !== "clearing" && <button type="button" disabled={job.restoring || job.stage === "cancelling" || snapshot?.state === "cancelling"} onClick={() => void job.cancel()}>Cancel operation</button>}
           {snapshot?.state === "failed" && <Notice kind="error">{snapshot.error?.message || "The local service could not process this file. Check the file and key, then try again."}</Notice>}
           {snapshot?.state === "complete" && !job.restoring && !job.recoveryPending && (snapshot.mode === "verify" ? validVerification
-            ? <Notice kind="success" title="File authenticated">{verification?.bytesVerified.toLocaleString()} bytes authenticated.<p>{verification?.publicKeyFingerprint}</p></Notice>
+            ? <Notice kind="success" title="File authenticated">{verification?.bytesVerified.toLocaleString()} bytes authenticated.
+              {verification?.recipientCount && <p>{verification.recipientCount} recipients</p>}
+              <p>{verification?.publicKeyFingerprint}</p></Notice>
             : <Notice kind="error">The local service did not return a complete authentication report.</Notice>
             : validResult ? <><p>{snapshot.result?.filename} · {formatBytes(snapshot.result?.bytes ?? 0)}</p>
               <button type="button" onClick={download}>Download result</button></>

@@ -1,4 +1,8 @@
-import type { ChangedPrivateKey, DownloadResult, EncryptedFileInspection, FileVerification, GeneratedKeys, Health, KeyInspectResult, RecoveredPublicKey } from "./contracts";
+import {
+  MAX_RECIPIENTS, MULTI_RECIPIENT_FORMAT_VERSION,
+  type ChangedPrivateKey, type DownloadResult, type EncryptedFileInspection, type EncryptionKeys, type FileVerification,
+  type GeneratedKeys, type Health, type KeyInspectResult, type RecoveredPublicKey
+} from "./contracts";
 
 type ApiErrorPayload = {
   ok: false;
@@ -20,11 +24,36 @@ export class ApiError extends Error {
   }
 }
 
-export function assertRecipientFingerprintSupport(health: Health): void {
+export function recipientLimit(health: Health): number {
+  const max = health?.maxRecipients;
+  return health?.supportsRecipientFingerprint === true && health.multiRecipientFormatVersion === MULTI_RECIPIENT_FORMAT_VERSION &&
+    typeof max === "number" && Number.isSafeInteger(max) && max > 1 ? Math.min(max, MAX_RECIPIENTS) : 1;
+}
+
+export function assertRecipientFingerprintSupport(health: Health, count: number): void {
   if (health?.supportsRecipientFingerprint !== true) {
     throw new ApiError(409, "recipient_fingerprint_unsupported",
       "Restart an updated local service to enforce the expected recipient fingerprint.");
   }
+  if (count > recipientLimit(health)) {
+    throw new ApiError(409, "multi_recipient_unsupported", "The local service cannot encrypt for this many recipients. Check the service version.");
+  }
+}
+
+// Return the number of fingerprints that must be enforced, including on a session retry.
+export function appendKeyFields(form: FormData, name: "public_key" | "key", key: EncryptionKeys, expected?: string): number {
+  if ("recipients" in key) {
+    if (expected !== undefined || key.recipients.length < 2 || key.recipients.length > MAX_RECIPIENTS) {
+      throw new ApiError(400, "invalid_recipients", "Check the recipient keys and their fingerprints.");
+    }
+    // Keep the entire key list ahead of the ordered pins so a truncated upload cannot form a smaller valid group.
+    for (const recipient of key.recipients) form.append("recipient_key", recipient.file);
+    for (const recipient of key.recipients) form.append("expected_recipient_fingerprint", recipient.fingerprint);
+    return key.recipients.length;
+  }
+  form.append(name, key);
+  if (expected !== undefined) form.append("expected_recipient_fingerprint", expected);
+  return expected === undefined ? 0 : 1;
 }
 
 async function rejectedApiToken(response: Response): Promise<boolean> {
@@ -46,22 +75,22 @@ async function ensureHealth(): Promise<void> {
   }
 }
 
-async function fetchStateChanging(input: RequestInfo | URL, init: RequestInit, requireRecipientFingerprint = false): Promise<Response> {
-  if (requireRecipientFingerprint) {
+async function fetchStateChanging(input: RequestInfo | URL, init: RequestInit, fingerprintCount = 0): Promise<Response> {
+  if (fingerprintCount) {
     init.signal?.throwIfAborted();
     const health = await fetchHealth();
     init.signal?.throwIfAborted();
-    assertRecipientFingerprintSupport(health);
+    assertRecipientFingerprintSupport(health, fingerprintCount);
     healthLoaded = true;
   } else await ensureHealth();
   let response = await fetch(input, init);
   if (await rejectedApiToken(response)) {
     // The per-process token rotates on server restart; renew the auth cookie and retry once.
-    if (requireRecipientFingerprint) init.signal?.throwIfAborted();
+    if (fingerprintCount) init.signal?.throwIfAborted();
     const health = await fetchHealth();
-    if (requireRecipientFingerprint) {
+    if (fingerprintCount) {
       init.signal?.throwIfAborted();
-      assertRecipientFingerprintSupport(health);
+      assertRecipientFingerprintSupport(health, fingerprintCount);
     }
     response = await fetch(input, init);
   }
@@ -176,17 +205,16 @@ export async function verifyFile(
 
 export async function encryptFile(
   file: File,
-  publicKey: File,
+  publicKey: EncryptionKeys,
   outputFilename: string,
   signal?: AbortSignal,
   expectedRecipientFingerprint?: string
 ): Promise<DownloadResult> {
   const form = new FormData();
   form.append("file", file);
-  form.append("public_key", publicKey);
+  const fingerprintCount = appendKeyFields(form, "public_key", publicKey, expectedRecipientFingerprint);
   form.append("output_filename", outputFilename);
-  if (expectedRecipientFingerprint !== undefined) form.append("expected_recipient_fingerprint", expectedRecipientFingerprint);
-  const response = await fetchStateChanging("/api/files/encrypt", { method: "POST", body: form, signal }, expectedRecipientFingerprint !== undefined);
+  const response = await fetchStateChanging("/api/files/encrypt", { method: "POST", body: form, signal }, fingerprintCount);
   if (!response.ok) await parseError(response);
   return {
     blob: await response.blob(),

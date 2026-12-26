@@ -6,20 +6,24 @@ from urllib.parse import urlencode
 import pytest
 
 import api_app
+import api_uploads
 from api_jobs import JobStore
 from crypto_config import cfg
+import crypto_core as core
 
 
 def _form(fields):
     return urlencode(fields).encode(), [(b"content-type", b"application/x-www-form-urlencoded")]
 
 
-def _key_form(password="", fingerprints=(), fingerprint_file=False):
-    body = (
-        b'--job-boundary\r\nContent-Disposition: form-data; name="key"; filename="key.pem"\r\n'
-        b"Content-Type: application/octet-stream\r\n\r\nsynthetic key\r\n"
-        b'--job-boundary\r\nContent-Disposition: form-data; name="password"\r\n\r\n' + password.encode() + b"\r\n"
-    )
+def _key_form(password="", fingerprints=(), fingerprint_file=False, uploads=(("key", "synthetic key"),)):
+    body = b""
+    for field, pem in uploads:
+        body += (
+            f'--job-boundary\r\nContent-Disposition: form-data; name="{field}"; filename="key.pem"\r\n'
+            f"Content-Type: application/octet-stream\r\n\r\n{pem}\r\n"
+        ).encode()
+    body += b'--job-boundary\r\nContent-Disposition: form-data; name="password"\r\n\r\n' + password.encode() + b"\r\n"
     for fingerprint in fingerprints:
         disposition = 'Content-Disposition: form-data; name="expected_recipient_fingerprint"'
         if fingerprint_file:
@@ -116,13 +120,13 @@ def test_job_start_rejects_invalid_recipient_fingerprint_fields_without_worker(m
         values *= 2
     monkeypatch.setattr(JobStore, "start", lambda *_args: pytest.fail("Invalid fingerprint must not start a job"))
     closed_uploads = []
-    original_close = api_app.UploadFile.close
+    original_close = api_uploads.UploadFile.close
 
     async def close(upload):
         await original_close(upload)
         closed_uploads.append(upload.file.closed)
 
-    monkeypatch.setattr(api_app.UploadFile, "close", close)
+    monkeypatch.setattr(api_uploads.UploadFile, "close", close)
 
     async def scenario():
         app = api_app.create_app()
@@ -184,6 +188,69 @@ def test_job_start_passes_supplied_recipient_fingerprint_to_worker(monkeypatch):
             assert status == 200
             await store.job.task
             assert received == [fingerprint]
+        finally:
+            await store.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["valid", "mismatch", "missing_pin", "mixed", "duplicate", "decrypt", "verify"])
+def test_job_start_multi_recipient_validation_precedes_encryption(monkeypatch, case):
+    keys = [bytes(range(i, i + 32)) + bytes(cfg.MLKEM768_PUBLIC_KEY_BYTES - 1) + bytes([i]) for i in range(2)]
+    uploads = [("recipient_key", core.save_key_pem(key, cfg.HYBRID_KEM_ALG, "public")) for key in keys]
+    pins = [core.get_public_key_fingerprint(key, cfg.HYBRID_KEM_ALG) for key in keys]
+    if case == "missing_pin":
+        pins.pop()
+    elif case == "mixed":
+        uploads.append(("key", uploads[0][1]))
+    elif case == "mismatch":
+        pins.reverse()
+    elif case == "duplicate":
+        uploads[1] = uploads[0]
+        pins[1] = pins[0]
+    elif case in {"decrypt", "verify"}:
+        uploads[0] = ("key", uploads[0][1])
+        pins.clear()
+    calls = []
+
+    def encrypt(source, sink, recipients, algorithm, **kwargs):
+        calls.append((source.read(), recipients, algorithm))
+        sink.write(b"encrypted")
+
+    monkeypatch.setattr(api_app.core, "encrypt_file_pro", lambda *_args: pytest.fail("Must stream a large job"))
+    monkeypatch.setattr("api_jobs.stream.encrypt_stream", encrypt)
+
+    async def scenario():
+        app = api_app.create_app()
+        store = app.app.state.jobs
+        try:
+            mode = case if case in {"decrypt", "verify"} else "encrypt"
+            reserved = await _reserve(app, mode=mode)
+            path = f'/api/jobs/{reserved["id"]}'
+            status, _, _, _ = await _request(
+                app,
+                path + "/upload",
+                method="PUT",
+                body=b"payload",
+                headers=[(b"content-type", b"application/octet-stream")],
+            )
+            assert status == 200
+            body, headers = _key_form(fingerprints=pins, uploads=uploads)
+            status, _, data, _ = await _request(app, path + "/start", body=body, headers=headers)
+            job = store.job
+            if case in {"valid", "mismatch"}:
+                assert status == 200
+                await asyncio.wait_for(job.task, timeout=5)
+                if case == "valid":
+                    assert job.state == "complete" and job.output.read() == b"encrypted"
+                else:
+                    assert job.state == "failed" and job.output is None
+                    assert job.error["code"] == "recipient_fingerprint_mismatch"
+            else:
+                assert status == 400
+                assert job.state == "ready" and job.task is None and job.output is None
+            assert all(pin.encode() not in data and pin not in str(job.snapshot()) for pin in pins)
+            assert calls == ([(b"payload", tuple(keys), cfg.HYBRID_KEM_ALG)] if case == "valid" else [])
         finally:
             await store.close()
 

@@ -17,6 +17,7 @@ class CryptoConfig:
     ALLOWED_KEY_ALGS = (*ALLOWED_HYBRID_KEM_ALGS, *ALLOWED_KEM_ALGS)
     X25519_KEY_BYTES = 32
     MLKEM768_PUBLIC_KEY_BYTES = 1184
+    MLKEM768_CIPHERTEXT_BYTES = 1088
     MLKEM768_PRIVATE_KEY_BYTES = 2400
     MLKEM768_PKE_PRIVATE_KEY_BYTES = 1152
     MLKEM768_PUBLIC_POLY_BYTES = 1152
@@ -50,13 +51,16 @@ class CryptoConfig:
     MAGIC_BYTES = b"PQCENC"
     LEGACY_FORMAT_VERSION = 3
     FORMAT_VERSION = 4  # v4 adds X25519 to ML-KEM key establishment
-    SUPPORTED_FORMAT_VERSIONS = (LEGACY_FORMAT_VERSION, FORMAT_VERSION)
+    MULTI_FORMAT_VERSION = 5
+    MAX_RECIPIENTS = 16
+    SUPPORTED_FORMAT_VERSIONS = (LEGACY_FORMAT_VERSION, FORMAT_VERSION, MULTI_FORMAT_VERSION)
 
     # Header structure (fixed part): Magic(6s), Version(H=ushort)
     HEADER_BASE_FORMAT = ">6s H"
-    # Variable parts (lengths determined at runtime):
+    # v3/v4 variable parts (lengths determined at runtime):
     # Suite Len(H), Suite(s), ML-KEM CT Len(I=uint), ML-KEM CT(s),
     # X25519 ephemeral public key(s, v4 only), Nonce(s)
+    # v5: Suite Len(H), Suite(s), Recipient Count(H), Nonce(s), fixed-size recipient slots.
 
     # --- PEM Key Format ---
     PEM_PUBLIC_HEADER = "-----BEGIN PQC PUBLIC KEY-----"

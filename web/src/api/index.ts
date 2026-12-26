@@ -7,6 +7,8 @@ export type {
   DecryptFileOperation,
   DownloadResult,
   EncryptFileOperation,
+  EncryptionKeys,
+  RecipientKey,
   GeneratedKeys,
   GenerateKeysOperation,
   Health,

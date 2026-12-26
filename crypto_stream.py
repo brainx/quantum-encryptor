@@ -13,8 +13,6 @@ import tempfile
 from typing import BinaryIO, Callable, cast
 
 from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import x25519
 from cryptography.hazmat.primitives.ciphers import (
     Cipher,
     algorithms,
@@ -24,6 +22,7 @@ from cryptography.hazmat.primitives.ciphers import (
 )
 
 from crypto_config import cfg
+from crypto_container import read_header
 import crypto_core as core
 
 Progress = Callable[[str, int, int], None]
@@ -109,52 +108,20 @@ def _write_all(sink: BinaryIO, data: bytes, cancelled: Cancelled | None) -> None
         remaining = remaining[written:]
 
 
-def _new_encryption_header(public_key: bytes, kem_alg: str) -> tuple[core.EncryptedFileHeader, bytes]:
-    if kem_alg != cfg.HYBRID_KEM_ALG:
-        raise core.UnsupportedAlgorithmError("New encryption requires the ML-KEM-768+X25519-v2 suite.")
-    recipient_public, mlkem_public = core.unpack_hybrid_key(public_key, "public")
-    resolved = core.resolve_kem_algorithm(cfg.KEM_ALG)
-    oqs = core._require_oqs()
-    with oqs.KeyEncapsulation(resolved) as kem:
-        if kem.details.get("length_public_key", len(mlkem_public)) != len(mlkem_public):
-            raise core.InvalidKeyFormatError("Public key length does not match the selected suite.")
-        ciphertext_kem, mlkem_secret = kem.encap_secret(mlkem_public)
-        if not 0 < len(ciphertext_kem) <= cfg.MAX_KEM_CIPHERTEXT_BYTES or kem.details.get(
-            "length_ciphertext", len(ciphertext_kem)
-        ) != len(ciphertext_kem):
-            raise core.CryptoCoreError("KEM encapsulation returned an invalid ciphertext length.")
-    ephemeral = x25519.X25519PrivateKey.generate()
-    ephemeral_public = ephemeral.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-    x_secret = ephemeral.exchange(x25519.X25519PublicKey.from_public_bytes(recipient_public))
-    key = core.derive_hybrid_symmetric_key(mlkem_secret, x_secret, ephemeral_public, recipient_public, kem_alg)
-    nonce = os.urandom(cfg.AES_NONCE_BYTES)
-    suite = kem_alg.encode("utf-8")
-    header = (
-        struct.pack(cfg.HEADER_BASE_FORMAT, cfg.MAGIC_BYTES, cfg.FORMAT_VERSION)
-        + struct.pack(">H", len(suite))
-        + suite
-        + struct.pack(">I", len(ciphertext_kem))
-        + ciphertext_kem
-        + ephemeral_public
-        + nonce
-    )
-    return core.EncryptedFileHeader(cfg.FORMAT_VERSION, kem_alg, header, ciphertext_kem, ephemeral_public, nonce), key
-
-
 def encrypt_stream(
     source: BinaryIO,
     sink: BinaryIO,
-    public_key: bytes,
+    public_key: bytes | tuple[bytes, ...],
     kem_alg: str = cfg.HYBRID_KEM_ALG,
     *,
     max_file_bytes: int = cfg.MAX_STREAM_FILE_BYTES,
     progress: Progress | None = None,
     cancelled: Cancelled | None = None,
 ) -> core.EncryptedFileMetadata:
-    """Encrypt to a staged sink, retaining the exact v4 header/ciphertext/tag layout."""
+    """Encrypt one staged payload for one recipient (v4) or multiple recipients (v5)."""
     encrypted_size_limit(max_file_bytes)
     reader = _Reader(source, max_file_bytes, cancelled)
-    header, key = _new_encryption_header(public_key, kem_alg)
+    header, key = core.new_encryption_header(public_key, kem_alg)
     encryptor = cast(AEADEncryptionContext, Cipher(algorithms.AES(key), modes.GCM(header.nonce)).encryptor())
     encryptor.authenticate_additional_data(header.header_aad)
     del key
@@ -197,48 +164,8 @@ def _check_payload_size(reader: _Reader, max_file_bytes: int) -> None:
 def inspect_stream(source: BinaryIO, *, max_file_bytes: int = cfg.MAX_STREAM_FILE_BYTES) -> core.EncryptedFileMetadata:
     """Consume a bounded container and return unauthenticated metadata without a KEM backend."""
     reader = _Reader(source, encrypted_size_limit(max_file_bytes))
-    header = core._read_encrypted_file_header(reader)
+    header = read_header(reader)
     return header.metadata(_payload_count(reader, max_file_bytes))
-
-
-def _candidate_keys(header: core.EncryptedFileHeader, private_key: bytes, expected_kem_alg: str | None) -> list[bytes]:
-    if expected_kem_alg is not None and expected_kem_alg != header.kem_alg:
-        raise core.AuthenticationFailedError("Private key algorithm does not match the encrypted file.")
-    core._validate_key_material(private_key, header.kem_alg, "private")
-    x_secret = None
-    recipient_public = b""
-    mlkem_private = private_key
-    if header.version == cfg.FORMAT_VERSION:
-        x_private, mlkem_private = core.unpack_hybrid_key(private_key, "private")
-        recipient = x25519.X25519PrivateKey.from_private_bytes(x_private)
-        recipient_public = recipient.public_key().public_bytes(
-            serialization.Encoding.Raw, serialization.PublicFormat.Raw
-        )
-        try:
-            x_secret = recipient.exchange(x25519.X25519PublicKey.from_public_bytes(header.x25519_ephemeral_public))
-        except ValueError as exc:
-            raise core.FileFormatError("Invalid X25519 ephemeral public key.") from exc
-    candidates = core.resolve_decryption_kem_algorithms(header.kem_alg)
-    oqs = core._require_oqs()
-    keys = []
-    for candidate in candidates:
-        with oqs.KeyEncapsulation(candidate) as kem:
-            if len(mlkem_private) != kem.details["length_secret_key"] or len(header.ciphertext_kem) != kem.details.get(
-                "length_ciphertext", len(header.ciphertext_kem)
-            ):
-                continue
-        shared_secret = core._decapsulate_shared_secret(oqs, candidate, mlkem_private, header.ciphertext_kem)
-        if x_secret is not None:
-            keys.append(
-                core.derive_hybrid_symmetric_key(
-                    shared_secret, x_secret, header.x25519_ephemeral_public, recipient_public, header.kem_alg
-                )
-            )
-        else:
-            keys.append(core.derive_symmetric_key_hkdf(shared_secret))
-    if not keys:
-        raise core.InvalidKeyFormatError("Private key or KEM ciphertext length does not match the selected suite.")
-    return keys
 
 
 def _decryptor(key: bytes, header: core.EncryptedFileHeader) -> AEADDecryptionContext:
@@ -289,9 +216,9 @@ def _verify(
     cancelled: Cancelled | None,
 ) -> tuple[core.EncryptedFileHeader, core.EncryptedFileMetadata, bytes]:
     reader = _Reader(source, encrypted_size_limit(max_file_bytes), cancelled)
-    header = core._read_encrypted_file_header(reader)
+    header = read_header(reader)
     _check_payload_size(reader, max_file_bytes)
-    keys = _candidate_keys(header, private_key, expected_kem_alg)
+    keys = list(core.candidate_keys(header, private_key, expected_kem_alg))
     contexts = [_decryptor(key, header) for key in keys]
     processed, tag = _process_payload(reader, contexts, max_file_bytes, progress, "verifying")
     for key, context in zip(keys, contexts):
@@ -331,7 +258,7 @@ def decrypt_stream(
 ) -> core.EncryptedFileMetadata:
     """Snapshot ciphertext, authenticate it, then decrypt into the caller's private staged sink."""
     reader = _Reader(source, encrypted_size_limit(max_file_bytes), cancelled)
-    header = core._read_encrypted_file_header(reader)
+    header = read_header(reader)
     # TemporaryFile is private and unlinked on POSIX, and delete-on-close elsewhere.
     with tempfile.TemporaryFile(mode="w+b") as snapshot:
         _write_all(snapshot, header.header_aad, cancelled)

@@ -14,6 +14,7 @@ import starlette.formparsers
 from crypto_config import cfg
 import crypto_core as core
 import api_app
+import api_uploads
 
 
 def test_sanitize_download_filename_strips_paths_and_control_chars():
@@ -25,7 +26,7 @@ def test_sanitize_download_filename_strips_paths_and_control_chars():
 
 
 def test_format_size_uses_mib_units():
-    assert api_app.format_size(5 * 1024 * 1024) == "5.0 MiB"
+    assert api_uploads.format_size(5 * 1024 * 1024) == "5.0 MiB"
 
 
 def test_health_payload_is_safe_without_required_native_backend():
@@ -953,7 +954,7 @@ def test_allowed_browser_authorities_are_finite_and_exact():
 def test_form_text_handles_optional_missing_and_rejects_upload_value():
     assert api_app._form_text({}, "output_filename", required=False) == ""
 
-    upload = api_app.UploadFile(filename="field.txt", file=io.BytesIO(b"value"))
+    upload = api_uploads.UploadFile(filename="field.txt", file=io.BytesIO(b"value"))
     try:
         try:
             api_app._form_text({"password": upload}, "password")
@@ -975,7 +976,7 @@ def test_form_upload_rejects_missing_file():
 
 
 def test_read_upload_text_rejects_invalid_utf8():
-    upload = api_app.UploadFile(filename="bad.pem", file=io.BytesIO(b"\xff"))
+    upload = api_uploads.UploadFile(filename="bad.pem", file=io.BytesIO(b"\xff"))
 
     try:
         try:
@@ -989,7 +990,7 @@ def test_read_upload_text_rejects_invalid_utf8():
 
 
 def test_read_upload_bytes_rejects_oversized_upload():
-    upload = api_app.UploadFile(filename="huge.bin", file=io.BytesIO(b"12345"))
+    upload = api_uploads.UploadFile(filename="huge.bin", file=io.BytesIO(b"12345"))
 
     try:
         try:
@@ -1744,7 +1745,153 @@ def test_encrypt_checks_fingerprint_of_loaded_key_before_encryption(monkeypatch,
 
 
 def test_recipient_fingerprint_capability_is_explicit():
-    assert api_app._health_payload()["supportsRecipientFingerprint"] is True
+    health = api_app._health_payload()
+    assert health["supportsRecipientFingerprint"] is True
+    assert health["maxRecipients"] == cfg.MAX_RECIPIENTS == 16
+    assert health["multiRecipientFormatVersion"] == cfg.MULTI_FORMAT_VERSION == 5
+
+
+def _recipient(index):
+    classical = bytes(range(index, index + cfg.X25519_KEY_BYTES))
+    public = classical + bytes(cfg.MLKEM768_PUBLIC_KEY_BYTES - 1) + bytes([index])
+    pem = core.save_key_pem(public, cfg.HYBRID_KEM_ALG, "public")
+    assert pem
+    return public, pem.encode(), core.get_public_key_fingerprint(public, cfg.HYBRID_KEM_ALG)
+
+
+@pytest.mark.parametrize("count", [2, cfg.MAX_RECIPIENTS])
+def test_encrypt_file_preserves_order_and_checks_all_recipient_pins(monkeypatch, tracked_uploads, count):
+    recipients = [_recipient(i) for i in range(count)]
+    files = [("file", "file.bin", b"plain")] + [("recipient_key", "key.pem", pem) for _, pem, _ in recipients]
+    fields = [("expected_recipient_fingerprint", pin) for _, _, pin in recipients]
+    fields.append(("output_filename", "output.pqc"))
+    body, headers = _multipart_form(files, fields)
+    calls = []
+
+    def encrypt(data, keys, kem):
+        calls.append((data, keys, kem))
+        return b"encrypted"
+
+    monkeypatch.setattr(core, "encrypt_file_pro", encrypt)
+    status, _, data = asyncio.run(_call_app_raw("/api/files/encrypt", body=body, headers=_with_api_token(headers)))
+    assert status == 200 and data == b"encrypted"
+    assert calls == [(b"plain", tuple(raw for raw, _, _ in recipients), cfg.HYBRID_KEM_ALG)]
+    assert len(tracked_uploads) == count + 1 and all(upload.closed for upload in tracked_uploads)
+
+
+def test_native_multi_recipient_file_can_be_verified_and_decrypted_by_either_recipient(tracked_uploads):
+    if not core.is_kem_available(cfg.KEM_ALG):
+        pytest.skip("Native ML-KEM-768 is unavailable.")
+    password = "river metal orbit cactus 47"
+    files = [("file", "file.bin", b"confidential plaintext")]
+    fingerprints = []
+    private_pems = []
+    for _ in range(2):
+        public, private = core.generate_hybrid_keys()
+        assert public and private
+        public_pem = core.save_key_pem(public, cfg.HYBRID_KEM_ALG, "public")
+        private_pem = core.save_key_pem(private, cfg.HYBRID_KEM_ALG, "private", password)
+        assert public_pem and private_pem
+        files.append(("recipient_key", "recipient.pem", public_pem.encode()))
+        fingerprints.append(core.get_public_key_fingerprint(public, cfg.HYBRID_KEM_ALG))
+        private_pems.append(private_pem)
+    body, headers = _multipart_form(files, [("expected_recipient_fingerprint", pin) for pin in fingerprints])
+    status, _, blob = asyncio.run(_call_app_raw("/api/files/encrypt", body=body, headers=_with_api_token(headers)))
+    assert status == 200
+    body, headers = _multipart_body("file", "file.pqc", blob)
+    status, inspected = asyncio.run(_call_app("/api/files/inspect", body=body, headers=_with_api_token(headers)))
+    assert status == 200 and inspected["authenticated"] is False
+    assert inspected["metadata"]["formatVersion"] == 5 and inspected["metadata"]["recipientCount"] == 2
+    assert all(pin not in str(inspected) for pin in fingerprints)
+    for pem, fingerprint in zip(private_pems, fingerprints, strict=True):
+        body, headers = _multipart_form(
+            [("file", "file.pqc", blob), ("private_key", "private.pem", pem.encode())], {"password": password}
+        )
+        status, report = asyncio.run(_call_app("/api/files/verify", body=body, headers=_with_api_token(headers)))
+        assert status == 200 and report["verified"] is True
+        assert report["recipientCount"] == 2 and report["publicKeyFingerprint"] == fingerprint
+        assert "confidential plaintext" not in str(report)
+        status, _, data = asyncio.run(_call_app_raw("/api/files/decrypt", body=body, headers=_with_api_token(headers)))
+        assert status == 200 and data == b"confidential plaintext"
+
+    _, outsider = core.generate_hybrid_keys()
+    assert outsider
+    wrong_pem = core.save_key_pem(outsider, cfg.HYBRID_KEM_ALG, "private", password)
+    assert wrong_pem
+    body, headers = _multipart_form(
+        [("file", "file.pqc", blob), ("private_key", "private.pem", wrong_pem.encode())], {"password": password}
+    )
+    for mode, code in (("verify", "verification_failed"), ("decrypt", "decryption_failed")):
+        status, error = asyncio.run(_call_app(f"/api/files/{mode}", body=body, headers=_with_api_token(headers)))
+        assert status == 400 and error["error_code"] == code
+        assert "confidential plaintext" not in str(error) and all(pin not in str(error) for pin in fingerprints)
+    assert tracked_uploads and all(upload.closed for upload in tracked_uploads)
+
+
+@pytest.mark.parametrize(
+    "failure,code",
+    [
+        ("one", "invalid_recipient_count"),
+        ("too_many", "invalid_form"),
+        ("mixed", "invalid_recipients"),
+        ("unknown_key", "invalid_recipients"),
+        ("duplicate_input", "invalid_form"),
+        ("duplicate_single", "invalid_recipients"),
+        ("duplicate", "duplicate_recipient"),
+        ("missing_pin", "invalid_recipient_fingerprint"),
+        ("malformed_pin", "invalid_recipient_fingerprint"),
+        ("wrong_pin", "recipient_fingerprint_mismatch"),
+        ("bad_key", "invalid_public_key"),
+        ("legacy", "legacy_public_key"),
+        ("aggregate", "file_too_large"),
+    ],
+)
+def test_encrypt_file_rejects_ambiguous_or_unverified_recipient_sets(monkeypatch, tracked_uploads, failure, code):
+    _, first, first_pin = _recipient(1)
+    public, second, second_pin = _recipient(2)
+    fields = [("expected_recipient_fingerprint", pin) for pin in (first_pin, second_pin)]
+    if failure == "legacy":
+        legacy = core.save_key_pem(public[cfg.X25519_KEY_BYTES :], cfg.KEM_ALG, "public")
+        assert legacy
+        second = legacy.encode()
+    if failure == "bad_key":
+        second = b"invalid key"
+    files = [("recipient_key", "a.pem", first), ("recipient_key", "b.pem", second)]
+    if failure == "one":
+        files.pop()
+    elif failure == "too_many":
+        files.extend([files[0]] * (cfg.MAX_RECIPIENTS - 1))
+    elif failure == "mixed":
+        files.append(("public_key", "public.pem", first))
+    elif failure == "unknown_key":
+        files = [("public_key", "public.pem", first), ("recipient_keys", "b.pem", second)]
+        fields = []
+    elif failure == "duplicate_input":
+        files.append(("file", "extra", b"wrong input"))
+    elif failure == "duplicate_single":
+        files = [("public_key", name, pem) for _, name, pem in files]
+        fields = []
+    elif failure == "duplicate":
+        files[1] = files[0]
+        fields[1] = fields[0]
+    elif failure == "missing_pin":
+        fields.pop()
+    elif failure == "malformed_pin":
+        fields[1] = (fields[1][0], second_pin + "\n")
+    elif failure == "wrong_pin":
+        fields[1] = (fields[1][0], _recipient(3)[2])
+    elif failure == "aggregate":
+        monkeypatch.setattr(cfg, "MAX_PEM_BYTES", len(first) + len(second) - 1)
+    body, headers = _multipart_form([("file", "input", b"plain"), *files], fields)
+    monkeypatch.setattr(core, "encrypt_file_pro", lambda *_args: pytest.fail("Must check every key first"))
+    status, response_headers, data = asyncio.run(
+        _call_app_raw("/api/files/encrypt", body=body, headers=_with_api_token(headers))
+    )
+    assert status == (413 if failure == "aggregate" else 400)
+    assert json.loads(data)["error_code"] == code
+    assert first_pin.encode() not in data and second_pin.encode() not in data
+    assert tracked_uploads and all(upload.closed for upload in tracked_uploads)
+    _assert_api_no_store(response_headers)
 
 
 @pytest.mark.parametrize("legacy_kem", [cfg.KEM_ALG, cfg.LEGACY_HYBRID_KEM_ALG])

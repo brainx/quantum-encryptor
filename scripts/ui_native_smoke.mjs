@@ -136,6 +136,62 @@ async function decryptFromUi(page, encryptedPath, privateKeyPath, decryptedPath,
   await page.getByText("File decrypted", { exact: true }).waitFor({ state: "visible" });
 }
 
+async function generatePair(page, publicKeyPath, privateKeyPath) {
+  await page.getByRole("button", { name: "Generate keys" }).click();
+  await page.getByRole("heading", { name: "Generate keys" }).waitFor();
+  await page.getByLabel("Private key password", { exact: true }).fill(password);
+  await page.getByLabel("Confirm private key password").fill(password);
+  const generatedResponse = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/keys/generate" && response.request().method() === "POST"
+  );
+  await page.getByRole("button", { name: "Generate key pair" }).click();
+  const fingerprint = (await (await generatedResponse).json()).publicKeyFingerprint;
+  assert.match(fingerprint, /^QE1-SHA3-256:[0-9a-f]{64}$/);
+  await page.getByText("Key pair generated", { exact: true }).waitFor({ state: "visible" });
+  await downloadFromButton(page, "Download public key", publicKeyPath);
+  await downloadFromButton(page, "Download encrypted private key", privateKeyPath);
+  await page.getByRole("button", { name: "Clear generated keys" }).click();
+  assert.equal(await page.getByRole("button", { name: "Download public key" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Download encrypted private key" }).count(), 0);
+  return fingerprint;
+}
+
+async function runMultiRecipientRoundTrip(page, directory, inputPath, publicKeyPath, privateKeyPath, fingerprint) {
+  const secondPublic = path.join(directory, "second-public.pem");
+  const secondPrivate = path.join(directory, "second-private.pem");
+  const secondFingerprint = await generatePair(page, secondPublic, secondPrivate);
+  assert.notEqual(fingerprint, secondFingerprint);
+
+  await page.getByRole("button", { name: "Encrypt", exact: true }).click();
+  await page.getByLabel("File to encrypt").setInputFiles(inputPath);
+  await page.getByLabel("Recipient public key", { exact: true }).setInputFiles(publicKeyPath);
+  await page.getByText("Compatible public key", { exact: true }).waitFor();
+  await selectExpectedRecipient(page, fingerprint, "Encrypt file");
+  await page.getByRole("button", { name: "Add recipient" }).click();
+  assert.equal(await page.getByRole("button", { name: "Encrypt file", exact: true }).isEnabled(), false);
+  await page.getByLabel("Recipient 2 public key", { exact: true }).setInputFiles(secondPublic);
+  await page.getByLabel("Expected recipient 2 fingerprint (optional)", { exact: true }).fill(secondFingerprint);
+  await page.getByText("Expected fingerprint matches the selected public key.", { exact: true }).nth(1).waitFor();
+  await capture(page, "custom-web-multiple-recipients.png");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await capture(page, "custom-web-multiple-recipients-mobile.png");
+  assert.equal(await page.locator(".recipient-fingerprint-input").evaluateAll((fields) =>
+    fields.length === 2 && fields.every(field => field.scrollHeight <= field.clientHeight)
+  ), true, "Both fingerprints should fit in their fields on mobile.");
+  const encrypted = path.join(directory, "shared.pqc");
+  await downloadFromButton(page, "Encrypt file", encrypted);
+  assert.equal((await readFile(encrypted)).readUInt16BE(6), 5);
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  for (const [index, key] of [privateKeyPath, secondPrivate].entries()) {
+    if (index) await page.getByRole("button", { name: "Inspect key", exact: true }).click();
+    const restored = path.join(directory, `shared-${index}.txt`);
+    await decryptFromUi(page, encrypted, key, restored);
+    assert.deepEqual(await readFile(restored), inputBytes, "Each recipient must recover the original bytes.");
+  }
+  return secondFingerprint;
+}
+
 async function runBatchRoundTrips(page, temporaryDirectory, publicKeyPath, privateKeyPath, fingerprint) {
   const inputs = [
     { filename: "batch-text.txt", bytes: Buffer.from("Batch browser round trip\nUTF-8: café, 日本語, 🔐\n") },
@@ -600,22 +656,7 @@ async function run() {
     assert.equal(health.supportsRecipientFingerprint, true, "The backend must enforce expected recipient fingerprints.");
     await page.getByText("Ready", { exact: true }).first().waitFor({ state: "visible" });
 
-    await page.getByRole("button", { name: "Generate keys" }).click();
-    await page.getByRole("heading", { name: "Generate keys" }).waitFor();
-    await page.getByLabel("Private key password", { exact: true }).fill(password);
-    await page.getByLabel("Confirm private key password").fill(password);
-    const generatedResponse = page.waitForResponse((response) =>
-      new URL(response.url()).pathname === "/api/keys/generate" && response.request().method() === "POST"
-    );
-    await page.getByRole("button", { name: "Generate key pair" }).click();
-    const fingerprint = (await (await generatedResponse).json()).publicKeyFingerprint;
-    assert.match(fingerprint, /^QE1-SHA3-256:[0-9a-f]{64}$/);
-    await page.getByText("Key pair generated", { exact: true }).waitFor({ state: "visible" });
-    await downloadFromButton(page, "Download public key", publicKeyPath);
-    await downloadFromButton(page, "Download encrypted private key", privateKeyPath);
-    await page.getByRole("button", { name: "Clear generated keys" }).click();
-    assert.equal(await page.getByRole("button", { name: "Download public key" }).count(), 0);
-    assert.equal(await page.getByRole("button", { name: "Download encrypted private key" }).count(), 0);
+    const fingerprint = await generatePair(page, publicKeyPath, privateKeyPath);
     await checkServerRecipientGuard(page, publicKeyPath, fingerprint);
 
     await page.getByRole("button", { name: "Encrypt" }).first().click();
@@ -645,10 +686,14 @@ async function run() {
     checkStage = "large-file jobs and refresh recovery";
     assert.equal(health.largeFiles?.available, true, "Large-file jobs must be available for the native browser checks.");
     await runLargeFileRoundTrip(page, temporaryDirectory, publicKeyPath, privateKeyPath, fingerprint);
+    checkStage = "multi-recipient encryption and independent decryption";
+    const secondFingerprint = await runMultiRecipientRoundTrip(
+      page, temporaryDirectory, inputPath, publicKeyPath, privateKeyPath, fingerprint
+    );
     checkStage = "recipient request assertions";
     assert.deepEqual(encryptionRequests.filter(({ pathname }) => pathname === "/api/files/encrypt")
-      .map(({ expected }) => expected), [[fingerprint], [fingerprint], [fingerprint]],
-      "Single-file and both batch requests must carry exactly one expected recipient.");
+      .map(({ expected }) => expected), [[fingerprint], [fingerprint], [fingerprint], [fingerprint, secondFingerprint]],
+      "Each request must carry its ordered recipient fingerprints.");
     assert.deepEqual(encryptionRequests.filter(({ pathname }) => pathname.endsWith("/start"))
       .map(({ expected }) => expected), [[fingerprint], [], []],
       "Only the encrypt-mode large-file start must carry the expected recipient.");
@@ -662,7 +707,7 @@ async function run() {
     checkStage = "browser error assertions";
     assert.deepEqual(pageErrors, [], "Native workflows and reload recovery must not raise uncaught browser errors.");
     assert.deepEqual(consoleErrors, [], "The workflows must not log unexpected browser errors or warnings.");
-    console.log("Native browser recipient verification, encryption/decryption, key password change, public-key recovery, single and batch verification, and large-file refresh recovery checks passed.");
+    console.log("Native browser recipient verification, single and multi-recipient encryption/decryption, key password change, public-key recovery, single and batch verification, and large-file refresh recovery checks passed.");
   } finally {
     try {
       await browser?.close();

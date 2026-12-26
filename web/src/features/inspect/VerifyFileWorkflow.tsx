@@ -12,6 +12,7 @@ import { TechnicalDetails } from "../../components/TechnicalDetails";
 import { WorkflowLayout } from "../../components/WorkflowLayout";
 import { useKeyInspection } from "../../hooks/useKeyInspection";
 import { formatBytes } from "../../lib/format";
+import { isPublicKeyFingerprint, validRecipientCount } from "../../lib/recipientFingerprint";
 import { deriveWorkflowPhase } from "../../lib/workflow";
 
 type Props = {
@@ -63,7 +64,9 @@ export function VerifyFileWorkflow({ health, inspectFile = inspectEncryptedFile,
       try {
         const response = await inspectFile(file, controller.signal);
         if (controller.signal.aborted) return;
-        if (!response.ok || response.authenticated !== false || !response.metadata) throw new Error("Invalid inspection result");
+        if (!response.ok || response.authenticated !== false || !response.metadata || !validRecipientCount(response.metadata)) {
+          throw new Error("Invalid inspection result");
+        }
         setInspection({ file, result: response, error: null, loading: false });
       } catch (caught) {
         if (controller.signal.aborted || isAbortError(caught)) return;
@@ -90,7 +93,7 @@ export function VerifyFileWorkflow({ health, inspectFile = inspectEncryptedFile,
       if (!response.ok || response.verified !== true || response.kem !== metadata.kem ||
           response.formatVersion !== metadata.formatVersion || !Number.isSafeInteger(response.bytesVerified) ||
           response.bytesVerified < 0 || response.bytesVerified > health.maxFileBytes ||
-          !/^QE1-SHA3-256:[0-9a-f]{64}$/.test(response.publicKeyFingerprint)) {
+          response.recipientCount !== metadata.recipientCount || !isPublicKeyFingerprint(response.publicKeyFingerprint)) {
         setError("The local service did not return a complete authentication report. Try again.");
         return;
       }
@@ -121,6 +124,7 @@ export function VerifyFileWorkflow({ health, inspectFile = inspectEncryptedFile,
           <dl className="metadata-list">
             <div><dt>Algorithm</dt><dd>{metadata.kem}</dd></div>
             <div><dt>Format version</dt><dd>{metadata.formatVersion}</dd></div>
+            {metadata.recipientCount && <div><dt>Recipients</dt><dd>{metadata.recipientCount}</dd></div>}
             <div><dt>Encrypted file size</dt><dd>{formatBytes(metadata.totalBytes)}</dd></div>
           </dl>
           <TechnicalDetails><dl className="metadata-list">

@@ -7,14 +7,12 @@ import {
   type InspectKeyOperation
 } from "../../api";
 import { ActionButton } from "../../components/ActionButton";
-import { FilePicker } from "../../components/FilePicker";
 import { Notice } from "../../components/Notice";
-import { RecipientFingerprintField } from "../../components/RecipientFingerprintField";
+import { RecipientFields } from "../../components/RecipientFields";
 import { WorkflowLayout } from "../../components/WorkflowLayout";
-import { useKeyInspection } from "../../hooks/useKeyInspection";
+import { useRecipients } from "../../hooks/useRecipients";
 import { downloadBlob } from "../../lib/download";
 import { formatBytes } from "../../lib/format";
-import { isPublicKeyFingerprint, recipientFingerprintError } from "../../lib/recipientFingerprint";
 import { deriveWorkflowPhase } from "../../lib/workflow";
 import { MAX_BATCH_FILES, useBatchEncryption, validateBatchFiles } from "./useBatchEncryption";
 
@@ -42,8 +40,6 @@ export function BatchEncryptWorkflow({
   onPendingResultsChange
 }: BatchEncryptWorkflowProps) {
   const [files, setFiles] = useState<File[]>([]);
-  const [publicKey, setPublicKey] = useState<File | null>(null);
-  const [expectedFingerprint, setExpectedFingerprint] = useState("");
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [downloaded, setDownloaded] = useState<Set<number>>(() => new Set());
   const [downloadErrors, setDownloadErrors] = useState<Record<number, string>>({});
@@ -51,39 +47,10 @@ export function BatchEncryptWorkflow({
   const { items, busy, start, cancel, clear } = useBatchEncryption(encrypt);
   const capability = health.capabilities.encrypt;
   const locked = busy || items.length > 0;
-  const { result: inspection, error: inspectionError, loading: inspecting } = useKeyInspection(
-    capability.available ? publicKey : null,
-    health.maxPemBytes,
-    inspect
-  );
-  const keyError = publicKey && publicKey.size > health.maxPemBytes
-    ? `This key file exceeds the ${health.maxPemBytes.toLocaleString()} byte limit.`
-    : null;
-  const compatibleKey = Boolean(
-    inspection?.ok && inspection.keyInfo.key_type === "public" &&
-    inspection.keyInfo.kem === health.kem && isPublicKeyFingerprint(inspection.keyInfo.public_key_fingerprint)
-  );
-  const fingerprint = compatibleKey ? inspection?.keyInfo.public_key_fingerprint : null;
-  const fingerprintError = recipientFingerprintError(expectedFingerprint, fingerprint, health.supportsRecipientFingerprint === true);
-  const validationError = validateBatchFiles(files, health.maxFileBytes);
-  function getReadinessReason(): string | null {
-    if (!capability.available) return capability.reason;
-    if (validationError) return validationError;
-    if (!publicKey) return "Choose the recipient's public key.";
-    if (keyError) return keyError;
-    if (inspecting) return "Inspecting recipient key.";
-    if (inspectionError || !inspection?.ok) return "The recipient key could not be inspected.";
-    if (inspection.keyInfo.key_type !== "public") return "A public key is required to encrypt files.";
-    if (inspection.keyInfo.kem !== health.kem) {
-      return `This public key uses ${inspection.keyInfo.kem}; encryption requires ${health.kem}.`;
-    }
-    if (!isPublicKeyFingerprint(inspection.keyInfo.public_key_fingerprint)) {
-      return "The recipient public key did not provide a valid fingerprint.";
-    }
-    return fingerprintError;
-  }
-  const readinessReason = getReadinessReason();
-  const canStart = !locked && !readinessReason;
+  const recipients = useRecipients(health, inspect);
+  const readinessReason = validateBatchFiles(files, health.maxFileBytes) ??
+    (recipients.rows.some(row => !row.file) ? "Choose a public key for each recipient." : null);
+  const canStart = capability.available && !locked && !readinessReason && Boolean(recipients.keys);
   const completeCount = items.filter((item) => item.status === "complete").length;
   const failedCount = items.filter((item) => item.status === "failed").length;
   const cancelledCount = items.filter((item) => item.status === "cancelled").length;
@@ -126,18 +93,17 @@ export function BatchEncryptWorkflow({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canStart || !publicKey) return;
+    if (!canStart || !recipients.keys) return;
     setSelectionError(null);
     setCancelling(false);
-    start(files, publicKey, expectedFingerprint.trim() || undefined);
+    start(files, recipients.keys, recipients.expected);
   }
 
   function clearBatch() {
     if (busy) return;
     clear();
     setFiles([]);
-    setPublicKey(null);
-    setExpectedFingerprint("");
+    recipients.reset();
     setDownloaded(new Set());
     setDownloadErrors({});
     setSelectionError(null);
@@ -163,9 +129,9 @@ export function BatchEncryptWorkflow({
 
   return (
     <WorkflowLayout
-      busy={busy || inspecting}
+      busy={busy || recipients.inspecting}
       capability={capability}
-      description="Encrypt several files for one recipient, then download each protected file."
+      description="Encrypt every file for the same recipients, then download each protected file."
       phase={deriveWorkflowPhase({ ready: canStart || items.length > 0, complete: items.length > 0 && completeCount === items.length })}
       title="Encrypt multiple files"
     >
@@ -221,31 +187,8 @@ export function BatchEncryptWorkflow({
             </ul>
           )}
 
-          <FilePicker
-            accept=".pem,application/x-pem-file"
-            disabled={locked}
-            error={keyError ?? undefined}
-            file={publicKey}
-            hint={`Recipient public PEM key, up to ${formatBytes(health.maxPemBytes)}`}
-            id="batch-encrypt-public-key"
-            label="Recipient public key"
-            onFile={(file) => { if (!locked) setPublicKey(file); }}
-          />
-
-          {fingerprint && (
-            <section aria-label="Recipient review" className="workflow-review">
-              <h2>Compatible public key</h2>
-              <dl className="review-list">
-                <div><dt>Recipient public-key fingerprint</dt><dd>{fingerprint}</dd></div>
-              </dl>
-              <p className="field-hint">
-                Compare this complete fingerprint with the recipient over a separate trusted channel before encrypting.
-              </p>
-            </section>
-          )}
-          <RecipientFingerprintField id="batch-encrypt-expected-fingerprint" value={expectedFingerprint} actual={fingerprint}
-            supported={health.supportsRecipientFingerprint === true} disabled={locked} onChange={setExpectedFingerprint} />
-          {!locked && readinessReason && readinessReason !== fingerprintError && <p className="workflow-readiness-reason" role="status">{readinessReason}</p>}
+          <RecipientFields id="batch-encrypt" recipients={recipients} disabled={locked} maxPemBytes={health.maxPemBytes} />
+          {!locked && readinessReason && <p className="workflow-readiness-reason" role="status">{readinessReason}</p>}
           {!items.length && <ActionButton busyLabel="Encrypting batch" disabled={!canStart} type="submit">Encrypt batch</ActionButton>}
           {busy && (
             <button

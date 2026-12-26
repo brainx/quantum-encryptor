@@ -42,9 +42,20 @@ describe("useBatchVerification", () => {
     expect(result.current.items[0].status).toBe("complete");
   });
 
+  it("retains the authenticated recipient count for v5 files in a mixed-format batch", async () => {
+    const verify = vi.fn<VerifyFileOperation>().mockResolvedValueOnce(report()).mockResolvedValueOnce(report({ formatVersion: 5, recipientCount: 16 }));
+    const { result } = renderHook(() => useBatchVerification(verify));
+    await act(async () => result.current.start([file("one.pqc"), file("shared.pqc")], privateKey, "password", limits));
+    const { files } = batchVerificationReport(result.current.items);
+    expect(files[0].verification).not.toHaveProperty("recipientCount");
+    expect(files[1].verification).toMatchObject({ formatVersion: 5, recipientCount: 16 });
+  });
+
   it.each([
     { ok: false }, { ok: "true" }, { verified: false }, { verified: 1 },
     { formatVersion: 2 }, { formatVersion: 5 }, { formatVersion: 3.5 },
+    { formatVersion: 5, recipientCount: 1 }, { formatVersion: 5, recipientCount: 17 },
+    { formatVersion: 5, recipientCount: 2.5 }, { formatVersion: 4, recipientCount: 2 },
     { kem: "other key algorithm" }, { bytesVerified: -1 }, { bytesVerified: 101 }, { bytesVerified: 11 },
     { bytesVerified: 0.5 }, { bytesVerified: Number.NaN },
     { publicKeyFingerprint: "short" }, { publicKeyFingerprint: `${fingerprint}\n` },

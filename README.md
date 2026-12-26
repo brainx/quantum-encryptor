@@ -28,7 +28,8 @@ A post-quantum cryptography tool for file encryption. New files combine ML-KEM-7
 - **Public-Key Fingerprints**: Full versioned SHA3-256 identifiers support independent public-key comparison
 - **Expected Recipient Checks**: Optionally require an independently obtained fingerprint before single-file, batch, large-file, or CLI encryption; the backend rejects a different public key
 - **User-Friendly Interface**: Custom local web UI with progressive technical details and a Python ASGI API
-- **Batch Encryption**: Encrypt up to 25 files for one recipient with sequential processing, per-file results, cancellation, and explicit downloads
+- **Multi-recipient encryption** lets up to 16 recipients open the same encrypted file independently
+- **Batch encryption** processes up to 25 files for the same recipients with per-file results, cancellation, and explicit downloads
 - **Batch Decryption**: Restore up to 25 encrypted files with one private key and password, retaining successful results when another file fails
 - **Private-Key Password Changes**: Download a newly password-protected copy of the same private key without replacing your public key or re-encrypting existing files
 - **Public-Key Recovery**: Recover the public PEM from an unlocked private key and check whether a supplied public key matches
@@ -42,7 +43,7 @@ A post-quantum cryptography tool for file encryption. New files combine ML-KEM-7
 
 ## Screenshots
 
-These captures show the real local app with sample files and freshly generated keys: recipient fingerprint comparison, a completed large-file job, and mobile key inspection. Open the gallery for full-size images.
+The [screenshot gallery](docs/SCREENSHOTS.md) shows single and multi-recipient encryption, a completed large-file job, and mobile key inspection using sample files and disposable keys.
 
 <p>
   <a href="docs/SCREENSHOTS.md#custom-web-encrypt-workflow">
@@ -134,8 +135,8 @@ See [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md) for the dedicated screenshot page
    The switch must be set to exactly `1` for both processes; any other value leaves the Vite authority and proxy disabled.
 
 2. Open the web interface in your browser. Choose the intent that matches your task:
-   - **Encrypt**: protect a file for the holder of a recipient public key.
-   - **Batch encrypt**: protect multiple files for the same recipient, then download each encrypted result.
+   - **Encrypt** protects one file for one or more recipients.
+   - **Batch encrypt** protects multiple files for the same recipients, with separate downloads.
    - **Decrypt**: recover a file with the matching encrypted private key and password.
    - **Batch decrypt**: recover several files with the same private key and download each successful result.
    - **Verify file**: inspect a container, then authenticate it using its private key without a plaintext download.
@@ -163,6 +164,26 @@ To enforce that comparison, paste the independently obtained value into **Expect
 For the CLI, add `--expected-recipient-fingerprint "$RECIPIENT_FINGERPRINT"` to `encrypt`, where `RECIPIENT_FINGERPRINT` contains the independently obtained complete value. A malformed or mismatching expectation fails before creating an output or replacing an existing destination.
 
 A matching fingerprint identifies the same validated algorithm label and canonical public-key bytes. It does not prove the owner's identity or control of the private key, certify that the key is trustworthy, or protect a comparison performed through the same compromised channel. Fingerprints are public identifiers and do not change the PEM or encrypted-file formats. Metadata-only inspection of an encrypted private key omits the fingerprint because deriving it requires an authenticated password unlock.
+
+### Sharing a file with multiple recipients
+
+In **Encrypt**, **Batch encrypt**, or the encryption mode of **Large files**, select multiple public PEM files together or choose [**Add recipient**](docs/SCREENSHOTS.md#multiple-recipients). Check each full fingerprint with its owner over a separate trusted channel. The app checks that the uploaded keys still match the selected fingerprints. It cannot confirm who owns a key for you.
+
+Each recipient can open the same `.pqc` file with their own private key and password. **Include your own public key if you need access.** Everyone gets the whole file. Removing someone from a future encryption cannot revoke their access to an existing copy.
+
+One public key still produces a version 4 file. Two to sixteen distinct keys produce version 5, which encrypts the data once and protects the file key separately for each recipient. The header reveals the recipient count and omits names and public-key fingerprints. Every recipient needs a version 5 reader. Decrypt and verify work as usual.
+
+For the CLI, first check that `python -m pqc_agent_tools health --json` reports `multi_recipient_format_version` of `5`. **Older CLIs can silently keep only the last repeated key.** Repeat `--public-key` for `encrypt` or `backup-directory`. If supplying trusted fingerprints, give one per key in the same order.
+
+```sh
+python -m pqc_agent_tools encrypt --input data/message.txt \
+  --public-key keys/alex.pem --public-key keys/sam.pem \
+  --expected-recipient-fingerprint "$ALEX_FINGERPRINT" \
+  --expected-recipient-fingerprint "$SAM_FINGERPRINT" \
+  --output data/shared.pqc
+```
+
+Confirm that the JSON result reports `format_version` of `5` and the intended `recipient_count` before sharing the file. See [the API reference](docs/API.md) for request fields and format details.
 
 ## Verification
 
@@ -207,8 +228,8 @@ Do not treat the browser smoke test as proof that the native cryptographic backe
 
 1. Select "Encrypt" from the workflow navigation
 2. Upload the file you want to encrypt
-3. Upload the recipient's public key (.pem file)
-4. Obtain the complete fingerprint over an independently authenticated channel and optionally paste it into **Expected recipient fingerprint** to enforce a match
+3. Select each recipient's public key (.pem file)
+4. Obtain each complete fingerprint over an independently authenticated channel and optionally paste it into the corresponding **Expected recipient fingerprint** field to enforce a match
 5. Specify the output filename
 6. Download the encrypted file
 
@@ -223,7 +244,7 @@ Do not treat the browser smoke test as proof that the native cryptographic backe
 ### Batch Encryption
 
 1. Choose **Batch encrypt** and select or drop up to 25 files. Their combined plaintext size must fit the displayed file limit (100 MiB by default).
-2. Select the recipient's public key. Optionally enter its independently obtained complete fingerprint to require a match for every file in the batch.
+2. Select all recipient public keys. Optionally enter their independently obtained fingerprints to require a match for every file in the batch.
 3. Choose **Encrypt batch**. Files run one at a time, with separate progress and error states. A failed file does not discard successful results or automatically retry the failed request.
 4. Download each completed result. Batch output names retain the original extension, such as `report.pdf.pqc`; duplicate names receive a numeric suffix.
 5. Choose **Clear batch** when finished. Results live only in the current tab; there is no persistent batch history or server-side recovery.
@@ -367,7 +388,7 @@ The CLI prints JSON only and never includes plaintext, private keys, passwords, 
 
 ## Security Considerations
 
-- New encrypted files use format version 4 with the `ML-KEM-768+X25519-v2` suite and authenticate the complete file header as AES-GCM associated data
+- New files use version 4 for one recipient and version 5 for multiple recipients. Both use `ML-KEM-768+X25519-v2` and authenticate the complete header as AES-GCM associated data
 - New encrypted private-key PEM files require `PQC-Key-Format: 3`; private-key metadata, hybrid suite, KDF parameters, salt, and nonce are authenticated as AES-GCM associated data
 - Authenticated format-v3 files and `PQC-Key-Format: 2` ML-KEM private keys remain decrypt-only for migration; encryption never silently downgrades
 - Private keys must be password protected with scrypt-derived AES-256-GCM keys; unencrypted private keys and legacy encrypted private-key PEM metadata are rejected by default
@@ -390,10 +411,13 @@ The CLI prints JSON only and never includes plaintext, private keys, passwords, 
 ## Project Structure
 
 - `crypto_config.py` - Configuration parameters for cryptographic operations
-- `crypto_core.py` - Core cryptographic functions (key generation, encryption, decryption)
-- `api_app.py` - Local ASGI API and static web UI server
-- `pqc_agent_tools.py` - Local JSON CLI for automation workflows
-- `web/` - React frontend source for the custom UI
+- `crypto_core.py` handles key generation, hybrid key operations and in-memory encryption
+- `crypto_container.py` handles shared file headers and recipient key wrapping for both in-memory and streaming operations
+- `crypto_stream.py` and `crypto_archive.py` handle bounded file processing and directory backups
+- `api_app.py` serves the local API and web UI. `api_uploads.py` bounds multipart input and `api_recipients.py` validates recipient keys for uploads and jobs
+- `pqc_agent_cli.py` handles command parsing and JSON output for the operations in `pqc_agent_tools.py`
+- `web/src/app/` separates engine status, navigation warnings and the active workflow
+- `web/src/components/RecipientFields.tsx` and `web/src/hooks/useRecipients.ts` share key selection and fingerprint checks across encryption screens
 - `package.json` / `vite.config.ts` - Frontend build configuration
 - `ui_helpers.py` - UI-safe filename helpers
 - `start.sh` - Local application startup script

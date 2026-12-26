@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import stat
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -138,6 +139,8 @@ def test_health_reports_backend_unavailable_without_crashing(monkeypatch, tmp_pa
     assert payload["ok"] is True
     assert payload["operation"] == "health"
     assert payload["backend_available"] is False
+    assert payload["max_recipients"] == 16
+    assert payload["multi_recipient_format_version"] == 5
     assert payload["backend_error_code"] == "backend_unavailable"
 
 
@@ -812,6 +815,43 @@ def test_inspect_file_returns_encrypted_container_metadata(monkeypatch, tmp_path
     assert payload["kem"] == cfg.HYBRID_KEM_ALG
     assert payload["kem_ciphertext_bytes"] == 1
     assert payload["x25519_ciphertext_bytes"] == cfg.X25519_KEY_BYTES
+    assert "recipient_count" not in payload
+
+
+@pytest.mark.parametrize("operation", ["inspect-file", "verify-file", "decrypt"])
+def test_read_multi_recipient_file_reports_count_only(monkeypatch, tmp_path, capsys, operation):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "input.pqc").write_bytes(b"container")
+    metadata = replace(_stream_metadata(5), version=5, recipient_count=2)
+    monkeypatch.setattr(tools.streaming, "inspect_stream", lambda *_a, **_kw: metadata)
+    monkeypatch.setattr(tools.streaming, "verify_stream", lambda *_a, **_kw: metadata)
+    monkeypatch.setattr(tools, "_resolve_decryption_backends", lambda *_a: (cfg.KEM_ALG,))
+    monkeypatch.setattr(
+        tools,
+        "_load_required_private_key",
+        lambda *_a, **_kw: (tmp_path / "private.pem", b"private", cfg.HYBRID_KEM_ALG),
+    )
+
+    def decrypt(_source, sink, _key, **_kwargs):
+        sink.write(b"hello")
+        return metadata
+
+    monkeypatch.setattr(tools.streaming, "decrypt_stream", decrypt)
+    args = [operation, "--input", "input.pqc"]
+    if operation != "inspect-file":
+        args += ["--private-key", "private.pem"]
+    if operation == "decrypt":
+        args += ["--output", "result.txt"]
+    code, payload = _run_agent(args, capsys)
+    assert code == tools.EXIT_SUCCESS
+    assert payload["recipient_count"] == 2 and payload["format_version"] == 5
+    assert "public_key_fingerprints" not in payload
+    if operation == "inspect-file":
+        assert payload["encrypted_format_version"] == 5
+    elif operation == "verify-file":
+        assert payload["bytes_verified"] == 5
+    else:
+        assert (tmp_path / "result.txt").read_bytes() == b"hello"
 
 
 @pytest.mark.parametrize("command", ["inspect-file", "verify-file"])
@@ -939,6 +979,8 @@ def test_health_reports_backend_available(monkeypatch, tmp_path, capsys):
 
     assert code == tools.EXIT_SUCCESS
     assert payload["backend_available"] is True
+    assert payload["max_recipients"] == 16
+    assert payload["multi_recipient_format_version"] == 5
     assert payload["kem"] == cfg.HYBRID_KEM_ALG
     assert payload["kem_component"] == cfg.KEM_ALG
     assert payload["workspace"] == tmp_path.name
@@ -1423,8 +1465,137 @@ def test_encrypt_reports_actual_recipient_fingerprint_with_matching_or_omitted_e
     code, payload = _run_agent(arguments, capsys)
     assert code == tools.EXIT_SUCCESS
     assert payload["public_key_fingerprint"] == fingerprint
+    assert payload["public_key"] == "recipient.pem"
+    assert (
+        "public_keys" not in payload and "public_key_fingerprints" not in payload and "recipient_count" not in payload
+    )
     assert payload["bytes_written"] == len(b"encrypted result")
     assert (tmp_path / "message.pqc").read_bytes() == b"encrypted result"
+
+
+@pytest.fixture
+def multi_recipients(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "message.txt").write_bytes(b"hello")
+    keys = []
+    pins = []
+    for index in range(2):
+        key = bytes(range(cfg.X25519_KEY_BYTES)) + bytes(cfg.MLKEM768_PUBLIC_KEY_BYTES - 1) + bytes([index])
+        pem = core.save_key_pem(key, cfg.HYBRID_KEM_ALG, "public")
+        assert pem
+        (tmp_path / f"key-{index}.pem").write_text(pem)
+        keys.append(key)
+        pins.append(core.get_public_key_fingerprint(key, cfg.HYBRID_KEM_ALG))
+    return tuple(keys), pins
+
+
+def _multi_encrypt_args(*pins):
+    args = ["encrypt", "--input", "message.txt", "--output", "message.pqc"]
+    for name in ("key-0.pem", "key-1.pem"):
+        args += ["--public-key", name]
+    for pin in pins:
+        args += ["--expected-recipient-fingerprint", pin]
+    return args
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_encrypt_all_recipients_in_one_stream(multi_recipients, monkeypatch, tmp_path, capsys, pinned):
+    keys, pins = multi_recipients
+    monkeypatch.setattr(tools, "_resolve_backend", lambda *_args: cfg.KEM_ALG)
+
+    def encrypt(source, sink, recipients, kem, **kwargs):
+        assert recipients == keys
+        assert kem == cfg.HYBRID_KEM_ALG
+        assert source.read() == b"hello"
+        sink.write(b"container")
+        return replace(_stream_metadata(5, total_bytes=9), version=5, recipient_count=2)
+
+    monkeypatch.setattr(tools.streaming, "encrypt_stream", encrypt)
+    args = _multi_encrypt_args(*pins) if pinned else _multi_encrypt_args()
+    code, payload = _run_agent(args, capsys)
+    assert code == tools.EXIT_SUCCESS
+    assert payload["format_version"] == 5
+    assert payload["recipient_count"] == 2
+    assert payload["public_keys"] == ["key-0.pem", "key-1.pem"]
+    assert payload["public_key_fingerprints"] == pins
+    assert "public_key" not in payload and "public_key_fingerprint" not in payload
+    assert (tmp_path / "message.pqc").read_bytes() == b"container"
+
+
+@pytest.mark.parametrize(
+    "failure, error",
+    [
+        ("duplicate", "duplicate_recipient"),
+        ("invalid_key", "invalid_key"),
+        ("partial", "invalid_recipient_fingerprint"),
+        ("extra", "invalid_recipient_fingerprint"),
+        ("swapped", "recipient_fingerprint_mismatch"),
+        ("too_many", "invalid_recipient_count"),
+        ("second_key_is_output", "invalid_path"),
+    ],
+)
+def test_multi_recipient_validation_precedes_backend_and_staging(
+    multi_recipients, monkeypatch, tmp_path, capsys, failure, error
+):
+    _, pins = multi_recipients
+    if failure == "partial":
+        pins.pop()
+    elif failure == "extra":
+        pins.append(pins[0])
+    elif failure == "swapped":
+        pins.reverse()
+    elif failure == "duplicate":
+        (tmp_path / "key-1.pem").write_bytes((tmp_path / "key-0.pem").read_bytes())
+        pins.clear()
+    elif failure == "invalid_key":
+        (tmp_path / "key-1.pem").write_text("invalid")
+    args = _multi_encrypt_args(*pins)
+    if failure == "too_many":
+        args += ["--public-key", "missing.pem"] * (cfg.MAX_RECIPIENTS - 1)
+    destination = tmp_path / "message.pqc"
+    if failure == "second_key_is_output":
+        destination.symlink_to("key-1.pem")
+    else:
+        destination.write_bytes(b"original")
+    original = destination.read_bytes()
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("invalid recipients must fail before backend work or staging")
+
+    monkeypatch.setattr(tools, "_resolve_backend", forbidden)
+    monkeypatch.setattr(tools, "_create_temporary_output", forbidden)
+    code, payload = _run_agent([*args, "--overwrite"], capsys)
+    assert code == tools.EXIT_INVALID_INPUT
+    assert payload["error_code"] == error
+    assert payload["operation"] == "encrypt"
+    assert destination.read_bytes() == original
+
+
+def test_multi_rechecks_all_keys_before_writing(multi_recipients, monkeypatch, tmp_path, capsys):
+    key = tmp_path / "key-1.pem"
+    original = key.read_bytes()
+
+    def swap_output(*_args):
+        (tmp_path / "message.pqc").symlink_to(key.name)
+        return cfg.KEM_ALG
+
+    monkeypatch.setattr(tools, "_resolve_backend", swap_output)
+    code, payload = _run_agent([*_multi_encrypt_args(), "--overwrite"], capsys)
+    assert code == tools.EXIT_INVALID_INPUT
+    assert payload["error_code"] == "invalid_path"
+    assert key.read_bytes() == original
+
+
+def test_multi_does_not_publish_a_single_recipient_result(multi_recipients, monkeypatch, tmp_path, capsys):
+    destination = tmp_path / "message.pqc"
+    destination.write_bytes(b"original")
+    monkeypatch.setattr(tools, "_resolve_backend", lambda *_args: cfg.KEM_ALG)
+    _mock_stream_encryption(monkeypatch, lambda _data: b"unexpected v4 result")
+    code, payload = _run_agent([*_multi_encrypt_args(), "--overwrite"], capsys)
+    assert code == tools.EXIT_CRYPTO_FAILURE
+    assert payload["error_code"] == "crypto_error"
+    assert destination.read_bytes() == b"original"
+    assert not list(tmp_path.glob(".*.tmp"))
 
 
 @pytest.mark.parametrize("overwrite", [False, True])

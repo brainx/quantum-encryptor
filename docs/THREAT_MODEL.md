@@ -33,7 +33,9 @@ Quantum Encryptor protects local files with post-quantum key encapsulation and a
 - Tampering with encrypted private-key PEM metadata to downgrade KDF parameters or confuse the KEM algorithm.
 - Combining a private key for one suite label with an encrypted container carrying a different suite label.
 - Substituting either the ML-KEM or X25519 component of a composite key.
-- Relabeling a v4 hybrid container as a legacy single-KEM container to force a downgrade.
+- Relabeling a hybrid container as a legacy single-KEM container to force a downgrade.
+- Adding, omitting, reordering or substituting a recipient during selection, request submission or delivery.
+- Sending repeated key options to an older CLI that silently keeps only the last key.
 - Supplying weak, missing, or reused private-key passwords.
 - Tampering with encrypted-file headers, KEM ciphertext, nonce, AES ciphertext, or authentication tag.
 - Feeding oversized PEM, plaintext, or encrypted-container inputs to exhaust process memory.
@@ -55,8 +57,9 @@ Quantum Encryptor protects local files with post-quantum key encapsulation and a
 - New encryption must require a composite `ML-KEM-768+X25519-v2` public key backed by exact ML-KEM-768 and must never fall back to Kyber or legacy single-KEM encryption.
 - File decryption must reject a private-key suite label that does not exactly match the encrypted-container suite label.
 - The ambiguous legacy `ML-KEM-768+X25519` suite is decrypt-only; ML-KEM/Kyber fallback is bounded and a candidate is accepted only after AES-GCM authentication succeeds.
-- Encrypted files must be authenticated format version 4 or decrypt-only version 3 and must authenticate the complete header as AES-GCM associated data.
-- Version 4 AES keys must bind both key shares, both X25519 public values, the suite identifier, and the application domain separator.
+- Versions 4 and 5 and decrypt-only version 3 must authenticate the complete header as AES-GCM associated data. For v5 this includes all slots, even those intended for other recipients.
+- The v4 payload key and each v5 hybrid secret must bind both key shares, both X25519 public values, the suite identifier and the application domain separator.
+- Multi-recipient encryption must use 2–16 distinct public keys. Each slot independently wraps one shared file key. A reader must recover it from exactly one slot and verify the full AES-GCM tag before releasing plaintext.
 - PEM, plaintext, and encrypted-container inputs must be bounded before expensive parsing or cryptographic work.
 - Decryption failures do not produce plaintext output files.
 - Streaming decryption authenticates an owned ciphertext snapshot before writing any plaintext to a private staging file, and authenticates again before publishing the requested destination. It never authenticates one pathname and then reopens a potentially replaced source for output.
@@ -81,7 +84,8 @@ Quantum Encryptor protects local files with post-quantum key encapsulation and a
 - Encrypted private-key PEM v3 metadata authenticated as AES-GCM associated data; authenticated v2 ML-KEM keys are accepted only for legacy v3 decryption.
 - Private-key suite metadata checked against encrypted-container suite metadata before backend decapsulation.
 - PEM/key, plaintext, and encrypted-container size checks before parsing or decrypting.
-- v4 hybrid encrypted-container parsing with bounded ML-KEM and X25519 fields, plus decrypt-only authenticated-v3 compatibility.
+- Shared container parsing bounds v4 fields and v5 recipient counts, rejects repeated v5 slots and preserves authenticated v3 decryption. Each v5 wrapping key binds the nonce, format, suite, count, slot index and encapsulation.
+- The web client checks current service capabilities before group submission. It sends all selected keys followed by one fingerprint per key. The API rejects mixed key layouts, duplicate recipients and mismatches before encryption. CLI callers must check v5 support before repeating `--public-key` and supply either a complete ordered set of expected fingerprints or none.
 - Application-specific SHA3-256 combiner inspired by RFC 9980's component binding, with domain separation and full-header AES-GCM authentication.
 - AES-256-GCM with full encrypted-file header as associated data.
 - Lazy native `liboqs` loading with dependency failures reported as unavailable backend state.
@@ -103,6 +107,8 @@ Quantum Encryptor protects local files with post-quantum key encapsulation and a
 - The loopback API trusts the local machine: malicious local software can use the allowed authority to obtain and send the auth cookie, so this protection does not defend against a malicious local process. Keep the server bound to `127.0.0.1`; never expose it on a network interface.
 - The local web API does not rate-limit private-key password attempts. Each attempt costs a full scrypt derivation, and an attacker holding the encrypted PEM would brute force offline instead, so online throttling adds little.
 - No independent cryptographic audit or formal verification has been performed.
+- Each recipient has independent access to the full payload. A recipient can redistribute it, and encrypting a replacement cannot revoke existing copies. A valid tag does not establish sender identity or prove that every intended person received a usable key.
+- The v5 header exposes the number of slots. Omission of names and fingerprints does not guarantee recipient anonymity. Reports, filenames and delivery channels can disclose identities.
 - The application-specific file and key formats are not interoperable with OpenPGP or another standardized container format.
 - The hybrid construction has not undergone an independent cryptographic audit.
 - Private-key recovery is impossible if the private-key password is lost.
