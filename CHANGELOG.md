@@ -10,6 +10,7 @@ This project follows a practical semantic-versioning style.
 
 ### Fixed
 
+- Preserve autofilled passwords and confirmations when using Show and Hide. Recheck changes before submission and keep password entry locked while inspecting a replacement key.
 - Clear the previous password when replacing the private key for single-file decryption. Require confirmation from key inspection that the private key is encrypted.
 - Keep the current mode when selecting the active sidebar item and warn before abandoning a running batch.
 - Allow cancellation while a large-file job is waiting for the local service. Drain a cancelled download’s in-flight read once before releasing the file.

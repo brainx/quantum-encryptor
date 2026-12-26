@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, type GeneratedKeys } from "../../api";
@@ -39,6 +39,70 @@ async function enterValidPasswords(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("GenerateKeysWorkflow", () => {
+  it("preserves a silently autofilled password and confirmation through Show, Hide, Show", async () => {
+    const user = userEvent.setup();
+    const generate = vi.fn().mockResolvedValue(generatedKeys());
+    render(<GenerateKeysWorkflow generate={generate} health={READY_HEALTH} />);
+
+    const password = screen.getByLabelText<HTMLInputElement>("Private key password");
+    const confirmation = screen.getByLabelText<HTMLInputElement>("Confirm private key password");
+    const toggle = screen.getAllByRole("button", { name: "Show password" })[0];
+    const generated = "example-test-value-472";
+    // A password manager can update both controls before sending any events.
+    password.value = generated;
+    confirmation.value = generated;
+    for (const type of ["text", "password", "text"]) {
+      await user.click(toggle);
+      expect(password).toHaveAttribute("type", type);
+      expect(password).toHaveValue(generated);
+      expect(confirmation).toHaveAttribute("type", "password");
+      expect(confirmation).toHaveValue(generated);
+    }
+
+    expect(generate).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Generate key pair" }));
+    expect(generate).toHaveBeenCalledWith(generated, expect.any(AbortSignal));
+  });
+
+  it("checks both autofilled values even if only one field receives an input event", () => {
+    render(<GenerateKeysWorkflow health={READY_HEALTH} />);
+    const password = screen.getByLabelText<HTMLInputElement>("Private key password");
+    const confirmation = screen.getByLabelText<HTMLInputElement>("Confirm private key password");
+    const submit = screen.getByRole("button", { name: "Generate key pair" });
+
+    password.value = "example-test-value-472";
+    confirmation.value = "different-test-value-841";
+    fireEvent.input(password);
+    expect(submit).toBeDisabled();
+    expect(confirmation).toHaveValue("different-test-value-841");
+
+    confirmation.value = password.value;
+    fireEvent.input(password);
+    expect(submit).toBeEnabled();
+  });
+
+  it("rejects a direct submit after silent autofill until the new password is confirmed", async () => {
+    const user = userEvent.setup();
+    const generate = vi.fn().mockResolvedValue(generatedKeys());
+    render(<GenerateKeysWorkflow generate={generate} health={READY_HEALTH} />);
+    await enterValidPasswords(user);
+    const password = screen.getByLabelText<HTMLInputElement>("Private key password");
+    const confirmation = screen.getByLabelText<HTMLInputElement>("Confirm private key password");
+    const submit = screen.getByRole("button", { name: "Generate key pair" });
+    expect(submit).toBeEnabled();
+
+    const replacement = "replacement-test-value-472";
+    password.value = replacement;
+    fireEvent.submit(password.form!);
+    expect(generate).not.toHaveBeenCalled();
+    expect(password).toHaveValue(replacement);
+    expect(submit).toBeDisabled();
+
+    fireEvent.input(confirmation, { target: { value: replacement } });
+    await user.click(submit);
+    expect(generate).toHaveBeenCalledWith(replacement, expect.any(AbortSignal));
+  });
+
   it("keeps generation disabled for a server-blocked common password", async () => {
     const user = userEvent.setup();
 
