@@ -28,14 +28,14 @@ jobs:
           fi
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.13.15"
           cache: pip
           cache-dependency-path: requirements-dev-lock.txt
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "22.23.1"
           cache: npm
@@ -43,14 +43,14 @@ jobs:
 
       - name: Install lock compiler
         run: |
-          python -m pip install --no-deps "pip==26.2.1"
+          python -m pip install --no-deps "pip==26.2.2"
           python -m pip install --no-deps \
-            "pip-tools==7.6.1" \
-            "packaging==26.2" \
+            "pip-tools==7.6.2" \
+            "packaging==26.4" \
             "build==1.6.1" \
-            "click==8.5.0" \
+            "click==8.5.1" \
             "pyproject-hooks==1.2.0" \
-            "setuptools==84.0.0" \
+            "setuptools==84.2.1" \
             "wheel==0.48.0"
 
       - name: Verify npm version
@@ -73,7 +73,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -114,13 +114,13 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.13"
           cache: pip
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -194,13 +194,13 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.13"
           cache: pip
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -233,13 +233,13 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.13"
           cache: pip
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -284,7 +284,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.13"
           cache: pip
@@ -322,7 +322,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.13"
           cache: pip
@@ -348,9 +348,9 @@ jobs:
         run: |
           git init .ci/liboqs
           git -C .ci/liboqs remote add origin https://github.com/open-quantum-safe/liboqs.git
-          # liboqs 0.16.0
-          git -C .ci/liboqs fetch --depth=1 origin 5a1a854b0dc9f2141bdc771c555ee60c37950183
-          git -C .ci/liboqs checkout --detach 5a1a854b0dc9f2141bdc771c555ee60c37950183
+          # liboqs 0.17.0
+          git -C .ci/liboqs fetch --depth=1 origin 53cad902c0e2b9104de2497c0cf2c86d1f6a2b83
+          git -C .ci/liboqs checkout --detach 53cad902c0e2b9104de2497c0cf2c86d1f6a2b83
           cmake -S .ci/liboqs -B .ci/liboqs/build \
             -GNinja \
             -DBUILD_SHARED_LIBS=ON \
@@ -362,7 +362,7 @@ jobs:
         run: python -m pip install --require-hashes -r requirements-dev-lock.txt
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "22"
           cache: npm

@@ -39,13 +39,15 @@ For development and verification:
 pip install -r requirements-dev.txt
 ```
 
-For reproducible development installs:
+The test and quality checks support Python 3.10 through 3.13. Use Python 3.11 or newer for `pip-audit` and Python 3.13 for the Sphinx documentation tools. The development requirements omit these tools on older interpreters to keep their dependencies compatible with the patched versions of filelock and docutils.
+
+For reproducible development installs on Python 3.13:
 
 ```bash
 pip install --require-hashes -r requirements-dev-lock.txt
 ```
 
-Regenerate the lock files only after intentionally changing dependency inputs. Lock generation is canonical on Ubuntu 24.04 x86-64 with Python 3.13.15, pip 26.2.1, pip-tools 7.6.1, packaging 26.2, build 1.6.1, click 8.5.0, pyproject-hooks 1.2.0, setuptools 84.0.0, wheel 0.48.0, Node 22.23.1, and npm 10.9.8. Use an isolated environment with those exact versions, then run:
+Regenerate the lock files only after intentionally changing dependency inputs. Lock generation is canonical on Ubuntu 24.04 x86-64 with Python 3.13.15, pip 26.2.2, pip-tools 7.6.2, packaging 26.4, build 1.6.1, click 8.5.1, pyproject-hooks 1.2.0, setuptools 84.2.1, wheel 0.48.0, Node 22.23.1, and npm 10.9.8. Use an isolated environment with those exact versions, then run:
 
 ```bash
 CUSTOM_COMPILE_COMMAND='pip-compile --generate-hashes --output-file=requirements-lock.txt requirements.txt' \

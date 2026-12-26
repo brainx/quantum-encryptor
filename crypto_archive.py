@@ -37,7 +37,7 @@ class ArchiveCancelledError(ArchiveError):
 
 
 class ArchiveDurabilityError(ArchiveError):
-    """The restored directory was published, but directory fsync failed."""
+    """The restored directory was published, but durability could not be confirmed."""
 
 
 @dataclass(frozen=True)
@@ -453,12 +453,16 @@ def _same_directory(left: os.stat_result, right: os.stat_result) -> bool:
     return stat.S_ISDIR(right.st_mode) and (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino)
 
 
-def _remove_empty_directory(parent_fd: int, name: str, owned: os.stat_result) -> None:
+def _owns_directory(parent_fd: int, name: str, owned: os.stat_result) -> bool:
     try:
         current = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
     except FileNotFoundError:
-        return
-    if _same_directory(owned, current):
+        return False
+    return _same_directory(owned, current)
+
+
+def _remove_empty_directory(parent_fd: int, name: str, owned: os.stat_result) -> None:
+    if _owns_directory(parent_fd, name, owned):
         # Never recurse through this externally visible name, even after an identity check.
         os.rmdir(name, dir_fd=parent_fd)
 
@@ -556,10 +560,15 @@ def extract_archive(
                             published = True
                         finally:
                             if not published:
-                                _remove_contents(stage_fd)
+                                # An interrupt can land after rename but before the flag is set.
+                                # Only the private container can establish that cleanup is safe.
+                                if _owns_directory(container_fd, "payload", os.fstat(stage_fd)):
+                                    _remove_contents(stage_fd)
+                                else:
+                                    published = True
                     os.fsync(container_fd)
                 os.fsync(parent_fd)
-            except OSError as exc:
+            except (OSError, KeyboardInterrupt) as exc:
                 if published:
                     raise ArchiveDurabilityError(
                         "Restored directory was published but durability could not be confirmed."

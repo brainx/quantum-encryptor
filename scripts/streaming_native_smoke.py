@@ -98,6 +98,18 @@ def main() -> None:
             for _ in range(args.size_mib):
                 output.write(block)
         run("encrypt", "--input", source, "--public-key", recovered_public, "--output", encrypted)
+        run(
+            "decrypt",
+            "--input",
+            encrypted,
+            "--private-key",
+            private,
+            "--output",
+            private,
+            "--overwrite",
+            expect_error="invalid_path",
+        )
+        assert (root / private).read_bytes() == original_private
         report = run("verify-file", "--input", encrypted, "--private-key", private)
         assert report["bytes_verified"] == size
         run(

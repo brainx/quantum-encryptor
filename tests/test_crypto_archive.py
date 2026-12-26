@@ -522,8 +522,44 @@ def test_prepublication_io_failure_removes_private_staging(tmp_path, monkeypatch
     assert list(tmp_path.iterdir()) == []
 
 
+def test_interrupted_before_rename_removes_private_staging(tmp_path, monkeypatch):
+    def interrupt(*_args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(archive, "_publisher", lambda: interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        archive.extract_archive(_zip([("folder/file", b"content")]), tmp_path / "restored")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("move_output", [False, True])
+@pytest.mark.parametrize("failure", [OSError, KeyboardInterrupt])
+def test_interrupted_after_rename_preserves_published_tree(tmp_path, monkeypatch, failure, move_output):
+    real_publish = archive._publisher()
+    destination = tmp_path / "restored"
+    moved = tmp_path / "moved"
+
+    def interrupt(*args):
+        real_publish(*args)
+        if move_output:
+            destination.rename(moved)
+            destination.mkdir()
+            (destination / "keep").write_bytes(b"unrelated")
+        raise failure
+
+    monkeypatch.setattr(archive, "_publisher", lambda: interrupt)
+    with pytest.raises(archive.ArchiveDurabilityError, match="published") as error:
+        archive.extract_archive(_zip([("folder/file", b"content")]), destination)
+    assert isinstance(error.value.__cause__, failure)
+    assert ((moved if move_output else destination) / "folder/file").read_bytes() == b"content"
+    if move_output:
+        assert (destination / "keep").read_bytes() == b"unrelated"
+    _assert_no_stage(tmp_path)
+
+
 @pytest.mark.parametrize("failed_directory", ["source", "destination"])
-def test_fsync_after_publish_reports_durability_and_preserves_output(tmp_path, monkeypatch, failed_directory):
+@pytest.mark.parametrize("failure", [OSError, KeyboardInterrupt])
+def test_fsync_after_publish_reports_durability_and_preserves_output(tmp_path, monkeypatch, failed_directory, failure):
     original_sync = os.fsync
     parent_stat = tmp_path.stat()
 
@@ -532,7 +568,7 @@ def test_fsync_after_publish_reports_durability_and_preserves_output(tmp_path, m
         is_parent = (current.st_dev, current.st_ino) == (parent_stat.st_dev, parent_stat.st_ino)
         after_publish = (tmp_path / "restored").is_dir()
         if after_publish and stat.S_ISDIR(current.st_mode) and is_parent == (failed_directory == "destination"):
-            raise OSError("test directory sync failure")
+            raise failure("test directory sync failure")
         original_sync(fd)
 
     monkeypatch.setattr(archive.os, "fsync", fail_after_publish)

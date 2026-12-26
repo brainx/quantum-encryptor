@@ -21,12 +21,14 @@ export type LargeFileOperations = {
   start: (id: string, key: File, password: string, signal: AbortSignal, expectedRecipientFingerprint?: string) => Promise<LargeFileJob>;
   status: (id: string, signal?: AbortSignal) => Promise<LargeFileJob>;
   cancel: (id: string, signal?: AbortSignal) => Promise<LargeFileJob>;
-  clear: (id: string, signal?: AbortSignal) => Promise<unknown>;
+  clear: (id: string, signal?: AbortSignal) => Promise<{ ok: true }>;
+  abandon: (id: string, signal?: AbortSignal) => Promise<{ ok: true }>;
   download: (id: string) => void;
 };
 
 const states = new Set<LargeFileState>(["awaiting_upload", "uploading", "ready", "running", "cancelling", "complete", "failed", "cancelled"]);
 const modes = new Set<LargeFileMode>(["encrypt", "decrypt", "verify"]);
+export const LEAVING_WORKFLOW = Symbol("leaving large-file workflow");
 
 function jobPayload(payload: { job?: LargeFileJob; ok?: boolean }): LargeFileJob {
   const job = payload?.job;
@@ -58,6 +60,15 @@ async function postJob(id: string, action: string, signal?: AbortSignal): Promis
   return jobPayload(await parseResponse(response) as { job: LargeFileJob; ok: boolean });
 }
 
+async function postCleanup(id: string, action: "clear" | "abandon", signal?: AbortSignal): Promise<{ ok: true }> {
+  const response = await fetch(jobUrl(id, action), { method: "POST", credentials: "same-origin", signal, keepalive: true });
+  const payload = await parseResponse(response);
+  if (!payload || typeof payload !== "object" || !("ok" in payload) || payload.ok !== true) {
+    throw new ApiError(502, "invalid_cleanup", "The local service did not confirm cleanup.");
+  }
+  return { ok: true };
+}
+
 export const largeFileOperations: LargeFileOperations = {
   async create(mode, file, signal) {
     // Establish the HttpOnly cookie before admission. Sensitive requests are never replayed.
@@ -67,8 +78,22 @@ export const largeFileOperations: LargeFileOperations = {
     form.append("mode", mode);
     form.append("filename", file.name);
     form.append("size", String(file.size));
-    const response = await fetch("/api/jobs", { method: "POST", body: form, credentials: "same-origin", signal });
-    return jobPayload(await parseResponse(response) as { job: LargeFileJob; ok: boolean });
+    // On navigation, briefly allow an already sent reservation to return its ID
+    // for cleanup. Explicit cancellation still stops the request immediately.
+    const request = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const abort = () => {
+      if (signal.reason === LEAVING_WORKFLOW) timer = setTimeout(() => request.abort(), 5000);
+      else request.abort();
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      const response = await fetch("/api/jobs", { method: "POST", body: form, credentials: "same-origin", signal: request.signal });
+      return jobPayload(await parseResponse(response) as { job: LargeFileJob; ok: boolean });
+    } finally {
+      signal.removeEventListener("abort", abort);
+      clearTimeout(timer);
+    }
   },
   upload(id, file, progress, signal) {
     return new Promise((resolve, reject) => {
@@ -127,10 +152,8 @@ export const largeFileOperations: LargeFileOperations = {
     }
   },
   cancel: (id, signal) => postJob(id, "cancel", signal),
-  async clear(id, signal) {
-    const response = await fetch(jobUrl(id, "clear"), { method: "POST", credentials: "same-origin", signal, keepalive: true });
-    return parseResponse(response);
-  },
+  clear: (id, signal) => postCleanup(id, "clear", signal),
+  abandon: (id, signal) => postCleanup(id, "abandon", signal),
   download(id) {
     const form = document.createElement("form");
     form.method = "POST";

@@ -8,91 +8,14 @@ updates:
       time: "05:00"
       timezone: "Europe/Berlin"
     open-pull-requests-limit: 10
-    ignore:
-      # Sphinx and sphinx-rtd-theme require docutils <0.23.
-      - dependency-name: "docutils"
-        versions: ["0.23.*"]
     groups:
-      python-runtime:
-        patterns:
-          - "liboqs-python"
-          - "cryptography"
-          - "cffi"
-          - "pycparser"
-          - "starlette"
-          - "anyio"
-          - "idna"
-          - "typing-extensions"
-          - "uvicorn"
-          - "click"
-          - "h11"
-          - "httptools"
-          - "python-multipart"
-        update-types:
-          - "minor"
-          - "patch"
-      python-tests:
-        patterns:
-          - "pytest"
-          - "pytest-*"
-        update-types:
-          - "minor"
-          - "patch"
-      python-docs:
-        patterns:
-          - "sphinx"
-          - "sphinx-*"
-          - "docutils"
-        update-types:
-          - "minor"
-          - "patch"
-      python-lock-toolchain:
-        patterns:
-          - "pip"
-          - "pip-tools"
-          - "setuptools"
-          - "wheel"
-        update-types:
-          - "minor"
-          - "patch"
-      python-publish-toolchain:
-        patterns:
-          - "build"
-          - "twine"
-        update-types:
-          - "minor"
-          - "patch"
+      # Flake8 minor releases can require a major Pyflakes update.
       python-lint-family:
-        # Flake8 minor releases can require a major Pyflakes update.
-        patterns:
-          - "flake8"
-          - "pycodestyle"
-          - "pyflakes"
-          - "mccabe"
-        update-types:
-          - "major"
-          - "minor"
-          - "patch"
-      python-analysis:
-        patterns:
-          - "mypy"
-          - "librt"
-          - "ast-serialize"
-          - "black"
-          - "bandit"
-          - "pip-audit"
-          - "cyclonedx-python-lib"
-          - "filelock"
-          - "charset-normalizer"
-        update-types:
-          - "minor"
-          - "patch"
-      python-other:
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
+        patterns: ["flake8", "pycodestyle", "pyflakes", "mccabe"]
+        update-types: ["major", "minor", "patch"]
+      python-updates:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "npm"
     directory: "/"
@@ -103,42 +26,9 @@ updates:
       timezone: "Europe/Berlin"
     open-pull-requests-limit: 10
     groups:
-      react-family:
-        patterns:
-          - "react"
-          - "react-dom"
-          - "@types/react"
-          - "@types/react-dom"
-        update-types:
-          - "minor"
-          - "patch"
-      vite-family:
-        patterns:
-          - "vite"
-          - "@vitejs/plugin-react"
-        update-types:
-          - "minor"
-          - "patch"
-      testing-library:
-        patterns:
-          - "@testing-library/*"
-        update-types:
-          - "minor"
-          - "patch"
-      browser-testing:
-        patterns:
-          - "playwright"
-          - "@axe-core/playwright"
-        update-types:
-          - "minor"
-          - "patch"
-      unit-testing:
-        patterns:
-          - "vitest"
-          - "jsdom"
-        update-types:
-          - "minor"
-          - "patch"
+      web-updates:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -148,3 +38,7 @@ updates:
       time: "05:00"
       timezone: "Europe/Berlin"
     open-pull-requests-limit: 10
+    groups:
+      action-updates:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

@@ -25,7 +25,7 @@ function operations(mode: LargeFileMode = "encrypt"): LargeFileOperations {
     upload: vi.fn().mockResolvedValue(snapshot(mode, { state: "ready" })),
     start: vi.fn().mockResolvedValue(snapshot(mode, { state: "complete", result: { filename: "result.bin", bytes: 3 } })),
     status: vi.fn().mockResolvedValue(snapshot(mode)), cancel: vi.fn().mockResolvedValue(snapshot(mode, { state: "cancelled" })),
-    clear: vi.fn().mockResolvedValue({ ok: true }), download: vi.fn()
+    clear: vi.fn().mockResolvedValue({ ok: true }), abandon: vi.fn().mockResolvedValue({ ok: true }), download: vi.fn()
   };
 }
 function deferred<T>() {
@@ -133,6 +133,7 @@ describe("LargeFilesWorkflow", () => {
     await userEvent.setup().click(screen.getByRole("button", { name: "Clear temporary files" }));
     expect(api.clear).toHaveBeenCalledWith(recoveryId);
     expect(sessionStorage.getItem(LARGE_FILE_RECOVERY_KEY)).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "Keep this job available after refresh" })).not.toBeChecked();
     expect(screen.getByLabelText("Operation")).toBeEnabled();
     expect(api.upload).not.toHaveBeenCalled();
     expect(api.start).not.toHaveBeenCalled();
@@ -144,6 +145,7 @@ describe("LargeFilesWorkflow", () => {
     vi.mocked(api.status).mockRejectedValue(new ApiError(410, "job_expired", "Expired"));
     render(<LargeFilesWorkflow health={health} operations={api} />);
     expect(await screen.findByText(/temporary job has expired/)).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: "Keep this job available after refresh" })).not.toBeChecked();
     expect(sessionStorage.getItem(LARGE_FILE_RECOVERY_KEY)).toBeNull();
     expect(screen.getByLabelText("Operation")).toBeEnabled();
     expect(api.clear).not.toHaveBeenCalled();

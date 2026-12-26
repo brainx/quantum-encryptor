@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api/client";
-import type { LargeFileJob, LargeFileOperations } from "../api/largeFiles";
+import { largeFileOperations, type LargeFileJob, type LargeFileOperations } from "../api/largeFiles";
 import { useLargeFileJob } from "./useLargeFileJob";
 import { LARGE_FILE_RECOVERY_KEY, readLargeFileRecovery } from "../lib/largeFileRecovery";
 
@@ -12,7 +12,7 @@ function snapshot(patch: Partial<LargeFileJob> = {}): LargeFileJob {
 function operations(): LargeFileOperations {
   return { create: vi.fn().mockResolvedValue(snapshot({ state: "awaiting_upload" })), upload: vi.fn().mockResolvedValue(snapshot({ state: "ready" })),
     start: vi.fn().mockResolvedValue(snapshot()), status: vi.fn().mockResolvedValue(snapshot()), cancel: vi.fn().mockResolvedValue(snapshot({ state: "cancelled" })),
-    clear: vi.fn().mockResolvedValue({ ok: true }), download: vi.fn() };
+    clear: vi.fn().mockResolvedValue({ ok: true }), abandon: vi.fn().mockResolvedValue({ ok: true }), download: vi.fn() };
 }
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -33,7 +33,7 @@ function recoveryOperations() {
   return api;
 }
 beforeEach(() => { sessionStorage.clear(); });
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); sessionStorage.clear(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); sessionStorage.clear(); });
 
 describe("useLargeFileJob", () => {
   it("requests cleanup on pagehide and does not repeat it on unmount", async () => {
@@ -41,10 +41,11 @@ describe("useLargeFileJob", () => {
     const { result, unmount } = renderHook(() => useLargeFileJob(api));
     await act(async () => { await result.current.start("encrypt", file, key, ""); });
     act(() => { window.dispatchEvent(new Event("pagehide")); });
-    expect(api.cancel).toHaveBeenCalledWith("job-one");
+    expect(api.abandon).toHaveBeenCalledWith("job-one");
+    expect(api.cancel).not.toHaveBeenCalled();
     expect(result.current.restoring).toBe(true);
     unmount();
-    expect(api.cancel).toHaveBeenCalledTimes(1);
+    expect(api.abandon).toHaveBeenCalledTimes(1);
   });
 
   it("revalidates a cached page instead of reusing a result cleared on pagehide", async () => {
@@ -55,7 +56,7 @@ describe("useLargeFileJob", () => {
     const { result } = renderHook(() => useLargeFileJob(api));
     await act(async () => { await result.current.start("encrypt", file, key, ""); });
     act(() => { window.dispatchEvent(new Event("pagehide")); });
-    expect(api.clear).toHaveBeenCalledWith("job-one");
+    expect(api.abandon).toHaveBeenCalledWith("job-one");
     await act(async () => { window.dispatchEvent(new Event("pageshow")); });
     expect(api.status).toHaveBeenCalledWith("job-one", expect.any(AbortSignal));
     expect(result.current.restoring).toBe(true);
@@ -67,8 +68,8 @@ describe("useLargeFileJob", () => {
   it("waits for pagehide cleanup before checking a restored result", async () => {
     const api = operations();
     vi.mocked(api.start).mockResolvedValue(snapshot({ state: "complete", result: { filename: "result.pqc", bytes: 10 } }));
-    const cleanup = deferred<unknown>();
-    vi.mocked(api.clear).mockReturnValue(cleanup.promise);
+    const cleanup = deferred<{ ok: true }>();
+    vi.mocked(api.abandon).mockReturnValue(cleanup.promise);
     vi.mocked(api.status).mockRejectedValue(new ApiError(410, "job_expired", "Expired"));
     const { result } = renderHook(() => useLargeFileJob(api));
     await act(async () => { await result.current.start("encrypt", file, key, ""); });
@@ -107,7 +108,7 @@ describe("useLargeFileJob", () => {
   it("restores without getting stuck when an in-flight user clear removes the job", async () => {
     const api = operations();
     vi.mocked(api.start).mockResolvedValue(snapshot({ state: "complete", result: { filename: "result.pqc", bytes: 10 } }));
-    const cleanup = deferred<unknown>();
+    const cleanup = deferred<{ ok: true }>();
     vi.mocked(api.clear).mockReturnValue(cleanup.promise);
     const { result } = renderHook(() => useLargeFileJob(api));
     await act(async () => { await result.current.start("encrypt", file, key, ""); });
@@ -123,6 +124,7 @@ describe("useLargeFileJob", () => {
     expect(result.current.stage).toBeNull();
     expect(result.current.job).toBeNull();
     expect(api.clear).toHaveBeenCalledTimes(1);
+    expect(api.abandon).not.toHaveBeenCalled();
   });
 
   it("unlocks after a rejected reservation without automatically retrying", async () => {
@@ -204,6 +206,7 @@ describe("useLargeFileJob", () => {
     await act(async () => { await result.current.cancel(); });
     await act(async () => { reservation.resolve(snapshot({ state: "awaiting_upload" })); await running; });
     expect(api.cancel).toHaveBeenCalledWith("job-one");
+    expect(api.abandon).not.toHaveBeenCalled();
     expect(api.upload).not.toHaveBeenCalled();
     expect(result.current.job?.state).toBe("cancelled");
   });
@@ -317,7 +320,7 @@ describe("useLargeFileJob", () => {
     await waitFor(() => expect(api.upload).toHaveBeenCalled());
     unmount();
     expect(vi.mocked(api.upload).mock.calls[0][3].aborted).toBe(true);
-    expect(api.cancel).toHaveBeenCalledWith("job-one");
+    expect(api.abandon).toHaveBeenCalledWith("job-one");
     await act(async () => { upload.resolve(snapshot({ state: "ready" })); await running; });
     expect(api.start).not.toHaveBeenCalled();
   });
@@ -386,7 +389,7 @@ describe("opt-in large-file recovery", () => {
     expect(result.current.recoveryEnabled).toBe(false);
     expect(readLargeFileRecovery()).toBeNull();
     unmount();
-    expect(api.cancel).toHaveBeenCalledWith(recoveryId);
+    expect(api.abandon).toHaveBeenCalledWith(recoveryId);
   });
 
   it("saves only the job ID before upload, aborts local work on leave, and never replays it on restore", async () => {
@@ -406,6 +409,7 @@ describe("opt-in large-file recovery", () => {
     expect(vi.mocked(api.upload).mock.calls[0][3].aborted).toBe(true);
     expect(api.cancel).not.toHaveBeenCalled();
     expect(api.clear).not.toHaveBeenCalled();
+    expect(api.abandon).not.toHaveBeenCalled();
     await act(async () => { upload.resolve(recoverySnapshot({ state: "ready" })); await running; });
     vi.mocked(api.status).mockResolvedValue(recoverySnapshot({ state: "ready" }));
     const restored = renderHook(() => useLargeFileJob(api));
@@ -453,6 +457,7 @@ describe("opt-in large-file recovery", () => {
     unmount();
     expect(api.clear).not.toHaveBeenCalled();
     expect(api.cancel).not.toHaveBeenCalled();
+    expect(api.abandon).not.toHaveBeenCalled();
   });
 
   it("keeps an unresolved reference after a connection failure and retries status only", async () => {
@@ -514,6 +519,8 @@ describe("opt-in large-file recovery", () => {
     expect(readLargeFileRecovery()).toBeNull();
     await act(async () => { await result.current.start("encrypt", file, key, ""); });
     expect(api.create).toHaveBeenCalledOnce();
+    expect(result.current.recoveryEnabled).toBe(false);
+    expect(readLargeFileRecovery()).toBeNull();
   });
 
   it("keeps the locator on rejected cleanup and removes it only after cleanup succeeds", async () => {
@@ -530,8 +537,24 @@ describe("opt-in large-file recovery", () => {
     expect(result.current.canRecover).toBe(false);
     expect(result.current.recovered).toBe(false);
     expect(readLargeFileRecovery()).toBeNull();
-    act(() => { result.current.setRecoveryEnabled(false); });
     expect(result.current.recoveryEnabled).toBe(false);
+    await act(async () => { await result.current.start("encrypt", file, key, ""); });
+    expect(readLargeFileRecovery()).toBeNull();
+  });
+
+  it("keeps the job and locator when a successful HTTP status lacks confirmation of cleanup", async () => {
+    sessionStorage.setItem(LARGE_FILE_RECOVERY_KEY, recoveryId);
+    const api = recoveryOperations();
+    const complete = recoverySnapshot({ state: "complete", result: { filename: "result.pqc", bytes: 42 } });
+    vi.mocked(api.status).mockResolvedValue(complete);
+    api.clear = largeFileOperations.clear;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ ok: false })));
+    const { result } = renderHook(() => useLargeFileJob(api));
+    await waitFor(() => expect(result.current.recovered).toBe(true));
+    await act(async () => { expect(await result.current.clear()).toBe(false); });
+    expect(result.current.job).toEqual(complete);
+    expect(result.current.canRecover).toBe(true);
+    expect(readLargeFileRecovery()).toBe(recoveryId);
   });
 
   it("waits for a previous hook's clear before restoring and preserves a newer locator", async () => {
@@ -539,7 +562,7 @@ describe("opt-in large-file recovery", () => {
     const api = recoveryOperations();
     vi.mocked(api.status).mockResolvedValueOnce(recoverySnapshot({ state: "complete" }))
       .mockRejectedValueOnce(new ApiError(410, "job_expired", "Expired"));
-    const cleanup = deferred<unknown>();
+    const cleanup = deferred<{ ok: true }>();
     vi.mocked(api.clear).mockReturnValue(cleanup.promise);
     const first = renderHook(() => useLargeFileJob(api));
     await waitFor(() => expect(first.result.current.recovered).toBe(true));
@@ -592,6 +615,7 @@ describe("opt-in large-file recovery", () => {
     });
     expect(api.cancel).not.toHaveBeenCalled();
     expect(api.clear).not.toHaveBeenCalled();
+    expect(api.abandon).not.toHaveBeenCalled();
     expect(result.current.recoveryPending).toBe(true);
     expect(result.current.restoring).toBe(false);
     await act(async () => { starting.resolve(recoverySnapshot({ state: "complete" })); await pending; });
@@ -612,7 +636,7 @@ describe("opt-in large-file recovery", () => {
     expect(result.current.canRecover).toBe(false);
     expect(result.current.recoveryError).toContain("could not save the temporary job ID");
     unmount();
-    expect(api.cancel).toHaveBeenCalledWith(recoveryId);
+    expect(api.abandon).toHaveBeenCalledWith(recoveryId);
   });
 
   it("requests cleanup if the saved reference disappears before leaving", async () => {
@@ -622,7 +646,7 @@ describe("opt-in large-file recovery", () => {
     await act(async () => { await result.current.start("encrypt", file, key, ""); });
     sessionStorage.removeItem(LARGE_FILE_RECOVERY_KEY);
     unmount();
-    expect(api.cancel).toHaveBeenCalledWith(recoveryId);
+    expect(api.abandon).toHaveBeenCalledWith(recoveryId);
   });
 
   it("does not save an unowned late reservation after leaving", async () => {
@@ -636,8 +660,35 @@ describe("opt-in large-file recovery", () => {
     unmount();
     await act(async () => { reservation.resolve(recoverySnapshot({ state: "awaiting_upload" })); await pending; });
     expect(readLargeFileRecovery()).toBeNull();
-    expect(api.cancel).toHaveBeenCalledWith(recoveryId);
+    expect(api.abandon).toHaveBeenCalledWith(recoveryId);
     expect(api.upload).not.toHaveBeenCalled();
+  });
+
+  it("abandons a sent reservation returned after pagehide without uploading or retaining it", async () => {
+    const reservation = deferred<Response>();
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockReturnValueOnce(reservation.promise).mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetch);
+    const { result, unmount } = renderHook(() => useLargeFileJob());
+    act(() => { result.current.setRecoveryEnabled(true); });
+    let pending!: Promise<void>;
+    await act(async () => { pending = result.current.start("encrypt", file, key, ""); });
+    expect(fetch.mock.calls[1][0]).toBe("/api/jobs");
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(fetch.mock.calls[1][1].signal.aborted).toBe(false);
+    await act(async () => {
+      reservation.resolve(Response.json({ ok: true, job: recoverySnapshot({ state: "awaiting_upload" }) }));
+      await pending;
+      window.dispatchEvent(new Event("pageshow"));
+    });
+    unmount();
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/health", "/api/jobs", `/api/jobs/${recoveryId}/abandon`]);
+    expect(fetch.mock.calls[2][1]).toMatchObject({ method: "POST", credentials: "same-origin", keepalive: true });
+    expect(result.current.job).toBeNull();
+    expect(result.current.stage).toBeNull();
+    expect(result.current.error).toBeNull();
+    expect(result.current.recoveryEnabled).toBe(false);
+    expect(readLargeFileRecovery()).toBeNull();
   });
 
   it("aborts restoration on unmount without clearing the reference or accepting late output", async () => {
@@ -653,5 +704,6 @@ describe("opt-in large-file recovery", () => {
     expect(readLargeFileRecovery()).toBe(recoveryId);
     expect(api.cancel).not.toHaveBeenCalled();
     expect(api.clear).not.toHaveBeenCalled();
+    expect(api.abandon).not.toHaveBeenCalled();
   });
 });

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "../api/client";
 import { isAbortError, safeOperationError } from "../api/errors";
-import { largeFileOperations, type LargeFileJob, type LargeFileMode, type LargeFileOperations } from "../api/largeFiles";
+import { LEAVING_WORKFLOW, largeFileOperations, type LargeFileJob, type LargeFileMode, type LargeFileOperations } from "../api/largeFiles";
 import { readLargeFileRecovery, removeLargeFileRecovery, saveLargeFileRecovery } from "../lib/largeFileRecovery";
 
 type Run = {
@@ -56,6 +56,17 @@ export function useLargeFileJob(operations: LargeFileOperations = largeFileOpera
     setRecoveryError(null);
   }
 
+  const resetRecovery = useCallback(() => {
+    pendingRecoveryId.current = null;
+    pendingRestoration.current = false;
+    recoveryEnabledRef.current = false;
+    setRecoveryEnabledState(false);
+    setCanRecover(false);
+    setRecoveryPending(false);
+    setRecoveryError(null);
+    setRecovered(false);
+  }, []);
+
   const current = (run: Run) => mounted.current && active.current === run;
   const accept = useCallback((run: Run, next: LargeFileJob) => {
     if (!mounted.current || active.current !== run) return;
@@ -67,11 +78,8 @@ export function useLargeFileJob(operations: LargeFileOperations = largeFileOpera
   const fail = useCallback((caught: unknown, id?: string) => {
     if (caught instanceof ApiError && caught.status === 410 && caught.code === "job_expired") {
       if (id) removeLargeFileRecovery(id);
-      pendingRecoveryId.current = null;
-      pendingRestoration.current = false;
+      resetRecovery();
       active.current = null;
-      setCanRecover(false);
-      setRecoveryPending(false);
       setJob(null);
       setExpired(true);
       setRestoring(false);
@@ -81,7 +89,7 @@ export function useLargeFileJob(operations: LargeFileOperations = largeFileOpera
       return;
     }
     setError(safeOperationError(caught, "The local service could not complete this request. Check the job status before trying again."));
-  }, []);
+  }, [resetRecovery]);
 
   const refresh = useCallback(async () => {
     const run = active.current;
@@ -137,19 +145,19 @@ export function useLargeFileJob(operations: LargeFileOperations = largeFileOpera
       run.cancelled = true;
       run.epoch += 1;
       run.credentials = null;
-      run.controller.abort();
+      run.controller.abort(LEAVING_WORKFLOW);
       if (run.recoverable && run.job && readLargeFileRecovery() === run.job.id) return;
-      if (run.job && !run.cleanupRequested) {
+      if (!run.cleanupRequested) {
         run.cleanupRequested = true;
+        if (!run.job) return; // A late reservation will be abandoned by start().
         run.cleanupPromise = (async () => {
           // A user-initiated clear/cancel may already own cleanup. Let it settle first.
           if (mutation.current) await mutation.current.catch(() => {});
           if (!run.job) return;
           const id = run.job.id;
-          const clearing = terminalJob(run.job);
           try {
-            await (clearing ? operations.clear(id) : operations.cancel(id));
-            if (clearing) removeLargeFileRecovery(id);
+            await operations.abandon(id);
+            removeLargeFileRecovery(id);
           } catch (caught) {
             if (caught instanceof ApiError && caught.status === 410 && caught.code === "job_expired") removeLargeFileRecovery(id);
           }
@@ -233,16 +241,29 @@ export function useLargeFileJob(operations: LargeFileOperations = largeFileOpera
     setPollingPaused(false); setUploadBytes(0); setStage("reserving");
     try {
       const reservation = await operations.create(mode, file, run.controller.signal);
-      run.job = reservation;
-      if (!current(run) || run.cancelled) {
-        if (current(run)) {
-          accept(run, reservation);
-          try { await cancelRun(run); }
-          catch (caught) { if (current(run)) { setPollingPaused(true); fail(caught, reservation.id); } }
-        } else await operations.cancel(reservation.id).catch(() => {});
+      if (!current(run) || run.cleanupRequested) {
+        try {
+          await operations.abandon(reservation.id);
+          if (current(run)) {
+            active.current = null;
+            setStage(null);
+            resetRecovery();
+          }
+        } catch (caught) {
+          if (current(run)) {
+            accept(run, reservation);
+            setPollingPaused(true);
+            fail(caught, reservation.id);
+          }
+        }
         return;
       }
       accept(run, reservation);
+      if (run.cancelled) {
+        try { await cancelRun(run); }
+        catch (caught) { if (current(run)) { setPollingPaused(true); fail(caught, reservation.id); } }
+        return;
+      }
       if (recoveryEnabledRef.current) {
         run.recoverable = saveLargeFileRecovery(reservation.id);
         setCanRecover(run.recoverable);
@@ -331,8 +352,7 @@ export function useLargeFileJob(operations: LargeFileOperations = largeFileOpera
       run.job = null;
       if (!current(run)) return false;
       active.current = null;
-      pendingRestoration.current = false;
-      setCanRecover(false); setRecoveryPending(false); setRecovered(false); setRecoveryError(null);
+      resetRecovery();
       setJob(null); setError(null); setExpired(false); setRestoring(false); setPollingPaused(false);
       return true;
     } catch (caught) {
