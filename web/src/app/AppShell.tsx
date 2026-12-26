@@ -1,99 +1,90 @@
-import type { ReactNode } from "react";
+import { useContext, useRef, useState, type ReactNode } from "react";
 import type { Health } from "../api";
+import type { LargeFileMode } from "../api/largeFiles";
 import { CapabilityStatus } from "../components/CapabilityStatus";
-import "../styles/components.css";
-import { NAV_ITEMS, type View } from "./navigation";
+import { BrandMark, Icon, type IconName } from "../components/Icon";
+import { NavigationContext, sectionFor, sections, type View } from "./navigation";
+import styles from "./Workspace.module.css";
 
 export type AppShellProps = {
   activeView: View;
   health: Health;
+  largeMode?: LargeFileMode;
   onNavigate: (view: View) => void;
   children: ReactNode;
 };
 
-function Brand() {
+export function AppShell({ activeView, health, largeMode = "encrypt", onNavigate, children }: AppShellProps) {
+  const section = sectionFor(activeView, largeMode);
+  const [menu, setMenu] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+
+  function navigate(view: View) {
+    if (menu) {
+      setMenu(false);
+      toggle.current?.focus();
+    }
+    onNavigate(view);
+  }
+
   return (
-    <div className="app-brand">
-      <span aria-hidden="true" className="app-brand-mark">
-        QE
-      </span>
-      <span>
-        <strong>Quantum Encryptor</strong>
-        <small>Local file security</small>
-      </span>
+    <div className={styles.shell}>
+      <aside className={styles.rail} onKeyDown={event => {
+        if (menu && event.key === "Escape") {
+          setMenu(false);
+          toggle.current?.focus();
+        }
+      }}>
+        <div className={styles.brand}>
+          <BrandMark />
+          <div><strong>Quantum</strong><small>Encryptor</small></div>
+          <button ref={toggle} type="button" className={styles.toggle}
+            aria-label={menu ? "Close navigation" : "Open navigation"} aria-expanded={menu}
+            aria-controls="workspace-navigation" onClick={() => setMenu(!menu)}>
+            <Icon name={menu ? "close" : "menu"} />
+          </button>
+        </div>
+        <div id="workspace-navigation" className={styles.navigation} data-open={menu}>
+          <nav aria-label="Workflows">
+            {["Files", "Key management"].map((group, index) => (
+              <div key={group}>
+                <p>{group}</p>
+                {sections.filter(item => Boolean(item.operation) === (index === 0)).map(item => (
+                  <button type="button" key={item.id} aria-current={section.id === item.id ? "page" : undefined}
+                    onClick={() => navigate(item.id)}>
+                    <Icon name={item.icon} />{item.label}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </nav>
+          <CapabilityStatus health={health} />
+        </div>
+      </aside>
+      <main className={styles.main}>
+        <NavigationContext.Provider value={{ section, activeView, navigate }}>
+          {children}
+        </NavigationContext.Provider>
+      </main>
     </div>
   );
 }
 
-function RailNavigation({ activeView, onNavigate }: Pick<AppShellProps, "activeView" | "onNavigate">) {
+export function ModePicker() {
+  const nav = useContext(NavigationContext);
+  if (!nav?.section.batch) return null;
+  const modes: [View, string, IconName][] = [
+    [nav.section.id, "Single", "file"],
+    [nav.section.batch, "Batch", "batch"],
+    ["large-files", "Large file", "large"]
+  ];
   return (
-    <nav aria-label="Workflows" className="app-rail-navigation">
-      <p>Workflows</p>
-      {NAV_ITEMS.map((item) => (
-        <button
-          aria-current={item.id === activeView ? "page" : undefined}
-          className={item.id === activeView ? "app-navigation-item is-current" : "app-navigation-item"}
-          key={item.id}
-          onClick={() => onNavigate(item.id)}
-          type="button"
-        >
-          {item.label}
+    <div className={styles.modes} role="group" aria-label="File mode">
+      {modes.map(([view, label, icon]) => (
+        <button type="button" key={view} aria-pressed={nav.activeView === view} onClick={() => nav.navigate(view)}>
+          <Icon name={icon} />{label}
         </button>
       ))}
-    </nav>
-  );
-}
-
-function HeaderNavigation({ activeView, health, onNavigate }: Omit<AppShellProps, "children">) {
-  return (
-    <header className="app-header">
-      <Brand />
-      <label className="app-workflow-select">
-        <span>Workflow</span>
-        <select onChange={(event) => onNavigate(event.target.value as View)} value={activeView}>
-          {NAV_ITEMS.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <CapabilityStatus compact health={health} />
-    </header>
-  );
-}
-
-function MobileNavigation({ activeView, onNavigate }: Pick<AppShellProps, "activeView" | "onNavigate">) {
-  return (
-    <nav aria-label="Mobile workflows" className="app-mobile-navigation">
-      {NAV_ITEMS.map((item) => (
-        <a
-          aria-current={item.id === activeView ? "page" : undefined}
-          href={`#${item.id}`}
-          key={item.id}
-          onClick={(event) => {
-            event.preventDefault();
-            onNavigate(item.id);
-          }}
-        >
-          {item.label}
-        </a>
-      ))}
-    </nav>
-  );
-}
-
-export function AppShell({ activeView, health, onNavigate, children }: AppShellProps) {
-  return (
-    <div className="app-shell">
-      <aside className="app-rail">
-        <Brand />
-        <RailNavigation activeView={activeView} onNavigate={onNavigate} />
-        <CapabilityStatus health={health} />
-      </aside>
-      <HeaderNavigation activeView={activeView} health={health} onNavigate={onNavigate} />
-      <MobileNavigation activeView={activeView} onNavigate={onNavigate} />
-      <main className="app-main">{children}</main>
     </div>
   );
 }

@@ -5,7 +5,7 @@ export function suggestedEncryptedName(file: File | null): string {
   return `${stem}_encrypted.pqc`;
 }
 
-export function suggestedDecryptedName(file: File | null): string {
+export function suggestedDecryptedName(file: Pick<File, "name"> | null): string {
   if (!file) return "decrypted.bin";
   const name = file.name;
   if (name === ".pqc") return "decrypted.bin";
@@ -14,6 +14,9 @@ export function suggestedDecryptedName(file: File | null): string {
   }
   if (name.endsWith(".pqc")) return `${name.slice(0, -".pqc".length)}_decrypted.bin`;
   const dot = name.lastIndexOf(".");
-  if (dot > 0) return `${name.slice(0, dot)}_decrypted${name.slice(dot)}`;
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const suffix = dot > 0 ? name.slice(dot) : "";
+  if (stem.endsWith("_encrypted")) return `${stem.slice(0, -"_encrypted".length) || "decrypted"}${suffix}`;
+  if (suffix) return `${stem}_decrypted${suffix}`;
   return `${name}_decrypted.bin`;
 }

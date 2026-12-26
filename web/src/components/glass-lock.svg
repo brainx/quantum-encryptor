@@ -1,0 +1,207 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="180" viewBox="0 0 440 180" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="qea-w" x1="30" x2="457" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#57d4da" stop-opacity="0"/>
+      <stop offset=".23" stop-color="#57d4da" stop-opacity=".15"/>
+      <stop offset=".42" stop-color="#74f6d4" stop-opacity=".53"/>
+      <stop offset=".62" stop-color="#47e4bf" stop-opacity=".17"/>
+      <stop offset=".8" stop-color="#63f5d2" stop-opacity=".7"/>
+      <stop offset="1" stop-color="#52dbec" stop-opacity=".06"/>
+    </linearGradient>
+    <linearGradient id="qea-v" x1="50" x2="450" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#36c8da" stop-opacity="0"/>
+      <stop offset=".32" stop-color="#36c8da" stop-opacity=".4"/>
+      <stop offset=".73" stop-color="#57d4da" stop-opacity=".2"/>
+      <stop offset=".82" stop-color="#84ffed" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#28bdbc" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="qea-glow">
+      <stop stop-color="#68fbcd" stop-opacity=".35"/>
+      <stop offset=".58" stop-color="#23d8bd" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#13acd2" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="qea-base">
+      <stop stop-color="#48d6bb" stop-opacity=".65"/>
+      <stop offset=".46" stop-color="#2fffb6" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#0de0ce" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="qea-hoop" x1="252" x2="322" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#bdfff5"/>
+      <stop offset=".035" stop-color="#57d5c9"/>
+      <stop offset=".082" stop-color="#0c776a"/>
+      <stop offset=".14" stop-color="#164745"/>
+      <stop offset=".2" stop-color="#3d9185"/>
+      <stop offset=".24" stop-color="#abf8df"/>
+      <stop offset=".5" stop-color="#398883"/>
+      <stop offset=".69" stop-color="#70e3ce"/>
+      <stop offset=".78" stop-color="#eafffb"/>
+      <stop offset=".835" stop-color="#70e4bd"/>
+      <stop offset=".89" stop-color="#297c76"/>
+      <stop offset=".935" stop-color="#1a4b51"/>
+      <stop offset=".985" stop-color="#51b8b0"/>
+      <stop offset="1" stop-color="#b3ffe9"/>
+    </linearGradient>
+    <linearGradient id="qea-reflect" x1="284" x2="275" y1="22" y2="83" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#edfffe"/>
+      <stop offset=".08" stop-color="#a1fff1" stop-opacity=".73"/>
+      <stop offset=".2" stop-color="#0b534e" stop-opacity=".7"/>
+      <stop offset=".27" stop-color="#0f574e" stop-opacity=".6"/>
+      <stop offset=".35" stop-color="#ddfffb" stop-opacity=".68"/>
+      <stop offset=".53" stop-color="#3cc8bf" stop-opacity="0"/>
+      <stop offset=".78" stop-color="#06342e" stop-opacity=".26"/>
+      <stop offset="1" stop-color="#157062" stop-opacity=".88"/>
+    </linearGradient>
+    <linearGradient id="qea-roof" x1="247" y1="63" x2="324" y2="108" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#5ab5a5"/>
+      <stop offset=".13" stop-color="#a0ffe0"/>
+      <stop offset=".24" stop-color="#299680"/>
+      <stop offset=".48" stop-color="#50bfad"/>
+      <stop offset=".62" stop-color="#9bfbe0"/>
+      <stop offset=".79" stop-color="#36a18f"/>
+      <stop offset=".95" stop-color="#e5fefa"/>
+    </linearGradient>
+    <linearGradient id="qea-edge" x1="321" y1="89" x2="334" y2="135" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#b8ffe6"/>
+      <stop offset=".09" stop-color="#43dcbe"/>
+      <stop offset=".2" stop-color="#277c75"/>
+      <stop offset=".46" stop-color="#1d5b5a"/>
+      <stop offset=".81" stop-color="#105756"/>
+      <stop offset=".95" stop-color="#259d91"/>
+      <stop offset="1" stop-color="#3ec6ac"/>
+    </linearGradient>
+    <linearGradient id="qea-panel" x1="6" y1="-8" x2="85" y2="73" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8af2d1" stop-opacity=".79"/>
+      <stop offset=".17" stop-color="#54d6b3" stop-opacity=".66"/>
+      <stop offset=".43" stop-color="#208978" stop-opacity=".66"/>
+      <stop offset=".73" stop-color="#0a4143" stop-opacity=".84"/>
+      <stop offset="1" stop-color="#1e8378" stop-opacity=".83"/>
+    </linearGradient>
+    <linearGradient id="qea-trim" x1="1" y1="-3" x2="84" y2="70" gradientUnits="userSpaceOnUse">
+      <stop stop-color="white"/>
+      <stop offset=".2" stop-color="#97fadd"/>
+      <stop offset=".3" stop-color="#48c999"/>
+      <stop offset=".47" stop-color="#dffff5"/>
+      <stop offset=".64" stop-color="#59e9be"/>
+      <stop offset=".91" stop-color="#42bba1"/>
+      <stop offset="1" stop-color="#b4ffef"/>
+    </linearGradient>
+    <linearGradient id="qea-key" x1="36" x2="49" y1="21" y2="44" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#10322f"/>
+      <stop offset=".45" stop-color="#061a1b"/>
+      <stop offset="1" stop-color="#053633"/>
+    </linearGradient>
+    <linearGradient id="qea-film" x1="0" x2="1" y1="0" y2=".38">
+      <stop stop-color="#eafff8" stop-opacity=".55"/>
+      <stop offset=".48" stop-color="#eafff8" stop-opacity=".02"/>
+      <stop offset=".49" stop-color="#eafff8" stop-opacity=".24"/>
+      <stop offset=".61" stop-color="#eafff8" stop-opacity=".03"/>
+      <stop offset=".86" stop-color="#eafff8" stop-opacity=".015"/>
+      <stop offset="1" stop-color="#9afbe1" stop-opacity=".23"/>
+    </linearGradient>
+    <filter id="qea-blur" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="3.3"/>
+    </filter>
+    <filter id="qea-soft" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="1.25"/>
+    </filter>
+  </defs>
+  <ellipse cx="288" cy="93" rx="150" ry="97" fill="url(#qea-glow)"/>
+  <g stroke="url(#qea-v)" stroke-width=".58">
+    <path d="M0 44 C76 25 125 176 200 122 S312 35 366 89 S437 139 470 96"/>
+    <path d="M0 46.9 C76 32.3 125 171.9 200 118.2 S312 31.9 366 86.9 S437 138.1 470 99.6"/>
+    <path d="M0 49.8 C76 39.6 125 167.8 200 114.4 S312 28.8 366 84.8 S437 137.2 470 103.2"/>
+    <path d="M0 52.7 C76 46.9 125 163.7 200 110.6 S312 25.7 366 82.7 S437 136.3 470 106.8"/>
+    <path d="M0 55.6 C76 54.2 125 159.6 200 106.8 S312 22.6 366 80.6 S437 135.4 470 110.4"/>
+    <path d="M0 58.5 C76 61.5 125 155.5 200 103 S312 19.5 366 78.5 S437 134.5 470 114"/>
+    <path d="M0 61.4 C76 68.8 125 151.4 200 99.2 S312 16.4 366 76.4 S437 133.6 470 117.6"/>
+    <path d="M0 64.3 C76 76.1 125 147.3 200 95.4 S312 13.3 366 74.3 S437 132.7 470 121.2"/>
+    <path d="M0 67.2 C76 83.4 125 143.2 200 91.6 S312 10.2 366 72.2 S437 131.8 470 124.8"/>
+    <path d="M0 70.1 C76 90.7 125 139.1 200 87.8 S312 7.1 366 70.1 S437 130.9 470 128.4"/>
+    <path d="M0 73 C76 98 125 135 200 84 S312 4 366 68 S437 130 470 132"/>
+  </g>
+  <g stroke="url(#qea-w)" stroke-width=".62">
+    <path d="M0 99 C80 142 128 4 200 77 S317 164 363 90 S437 39 468 12"/>
+    <path d="M0 100.9 C80 140 128 10.1 200 79.8 S317 162.5 363 89.1 S437 39.6 468 16.5"/>
+    <path d="M0 102.8 C80 138 128 16.1 200 82.5 S317 160.9 363 88.2 S437 40.3 468 21.1"/>
+    <path d="M0 104.6 C80 136 128 22.2 200 85.3 S317 159.4 363 87.4 S437 40.9 468 25.6"/>
+    <path d="M0 106.5 C80 134 128 28.2 200 88.1 S317 157.9 363 86.5 S437 41.6 468 30.1"/>
+    <path d="M0 108.4 C80 132 128 34.3 200 90.8 S317 156.4 363 85.6 S437 42.2 468 34.6"/>
+    <path d="M0 110.3 C80 130 128 40.4 200 93.6 S317 154.8 363 84.7 S437 42.9 468 39.2"/>
+    <path d="M0 112.2 C80 128 128 46.4 200 96.4 S317 153.3 363 83.8 S437 43.5 468 43.7"/>
+    <path d="M0 114.1 C80 126 128 52.5 200 99.1 S317 151.8 363 82.9 S437 44.2 468 48.2"/>
+    <path d="M0 115.9 C80 124 128 58.5 200 101.9 S317 150.2 363 82.1 S437 44.8 468 52.8"/>
+    <path d="M0 117.8 C80 122 128 64.6 200 104.6 S317 148.7 363 81.2 S437 45.5 468 57.3"/>
+    <path d="M0 119.7 C80 120 128 70.6 200 107.4 S317 147.2 363 80.3 S437 46.1 468 61.8"/>
+    <path d="M0 121.6 C80 118 128 76.7 200 110.2 S317 145.6 363 79.4 S437 46.8 468 66.4"/>
+    <path d="M0 123.5 C80 116 128 82.8 200 112.9 S317 144.1 363 78.5 S437 47.4 468 70.9"/>
+    <path d="M0 125.4 C80 114 128 88.8 200 115.7 S317 142.6 363 77.6 S437 48.1 468 75.4"/>
+    <path d="M0 127.2 C80 112 128 94.9 200 118.5 S317 141.1 363 76.8 S437 48.7 468 79.9"/>
+    <path d="M0 129.1 C80 110 128 100.9 200 121.2 S317 139.5 363 75.9 S437 49.4 468 84.5"/>
+    <path d="M0 131 C80 108 128 107 200 124 S317 138 363 75 S437 50 468 89"/>
+  </g>
+  <g stroke="url(#qea-w)" stroke-width="1.1" filter="url(#qea-blur)">
+    <path d="M33 106C96 133 145 29 200 88S317 163 363 87S432 56 458 48"/>
+    <path d="M15 99C98 130 153 85 200 118S320 135 363 75S429 51 480 78"/>
+  </g>
+  <g fill="#a3ffe6">
+    <g opacity=".43">
+      <circle cx="138" cy="56" r=".9"/><circle cx="182" cy="136" r=".7"/>
+      <circle cx="205" cy="51" r="1.1"/><circle cx="211" cy="109" r=".75"/>
+      <circle cx="236" cy="35" r=".7"/><circle cx="335" cy="38" r=".9"/>
+      <circle cx="359" cy="133" r="1.3"/><circle cx="394" cy="149" r=".75"/>
+      <circle cx="370" cy="39" r=".8"/><circle cx="427" cy="83" r=".8"/>
+    </g>
+    <circle cx="154" cy="91" r="1"/><circle cx="192" cy="81" r="1.6"/>
+    <circle cx="219" cy="113" r="1.2"/><circle cx="363" cy="87" r="1.6"/>
+    <circle cx="389" cy="56" r="1.2"/><circle cx="408" cy="114" r="1.25"/>
+    <circle cx="353" cy="51" r="1.2"/>
+    <g filter="url(#qea-blur)" fill="#54ffd1">
+      <circle cx="192" cy="81" r="2.55"/><circle cx="363" cy="87" r="3.2"/>
+      <circle cx="389" cy="56" r="2.5"/><circle cx="353" cy="51" r="2.25"/>
+    </g>
+  </g>
+  <ellipse cx="292" cy="157" rx="74" ry="13" fill="url(#qea-base)" opacity=".7"/>
+  <g transform="translate(0 1)">
+    <rect x="0" y="0" width="88" height="65" rx="11" transform="matrix(1 .15 0 1 251 67)" fill="#11413d" fill-opacity=".72" stroke="#76e5c4" stroke-width=".9"/>
+    <path d="M240.8 77.6L255.8 69.6Q258.2 68 262 68.65L328 78.55Q332.6 79.24 335.6 82.4L320.6 90.4Q317.6 87.24 313 86.55L247 76.65Q243.2 76 240.8 77.6Z" fill="url(#qea-roof)" stroke="#a2ffe4" stroke-width=".9"/>
+    <path d="M320.6 90.4L335.6 82.4Q339 86.2 339 91.2V134.2Q339 140 333.3 143L318.3 151Q324 148 324 142.2V99.2Q324 94.2 320.6 90.4Z" fill="url(#qea-edge)" stroke="#74e9c6" stroke-width=".8"/>
+    <path d="M324 99.2L339 91.2M324 142.2L339 134.2" stroke="#8bead4" stroke-opacity=".4" stroke-width=".75"/>
+    <path d="M335.2 86Q336.5 88.8 336.5 92.4V131.6Q336.5 137.6 333.4 139.3L323.3 144.7" stroke="#afffea" stroke-width=".7" opacity=".8"/>
+    <path d="M330 89L334 86V136L330 139Z" fill="#61f7cc" opacity=".13"/>
+    <path d="M327 94V143" stroke="#11605e" stroke-width="2.1"/>
+    <path d="M321 91L336 83" stroke="#c8fff0" stroke-width="2" opacity=".65" filter="url(#qea-soft)"/>
+    <g transform="matrix(1 .15 0 1 236 75)">
+      <rect x="0" y="0" width="88" height="65" rx="11" fill="#112d2b" fill-opacity=".7"/>
+      <rect x="6" y="3" width="82" height="59" rx="10" stroke="#81ead6" stroke-width=".85" stroke-opacity=".65"/>
+      <path d="M6 48Q6 56 17 56H85L80 62H13Q6 62 6 55Z" fill="#197c69" opacity=".32"/>
+      <path d="M14 4V43Q14 53 24 53H88" stroke="#51c5ac" stroke-width=".8" opacity=".4"/>
+      <rect width="88" height="65" rx="11" fill="url(#qea-panel)" stroke="url(#qea-trim)" stroke-width="1.25"/>
+      <rect x="2.2" y="2.2" width="83.6" height="60.6" rx="9" stroke="#50eac5" stroke-width="1.4" stroke-opacity=".61" filter="url(#qea-soft)"/>
+      <rect x="3" y="3" width="82" height="59" rx="8" fill="url(#qea-film)" fill-opacity=".56" stroke="url(#qea-trim)" stroke-opacity=".52" stroke-width=".7"/>
+      <path d="M6 9Q8 5 13 5H74Q82 5 82 11L7 44Z" fill="#a7ffe3" opacity=".065"/>
+      <path d="M1 22V10Q1 1 11 1H62" stroke="#eefff7" stroke-width="1.3" opacity=".86"/>
+      <path d="M17 64H76Q86 64 87 54V45" stroke="#93ffe0" stroke-width=".85"/>
+      <path d="M11 54H16M67 54H77M73 51V54M69 51V54M65 51V54" stroke="#acffeb" opacity=".65" stroke-width=".65"/>
+      <path d="M36.2 28A7.8 7.8 0 1 1 47.8 34.8L50.2 45.4Q50.7 47.9 48 47.9H40Q37.3 47.9 37.8 45.4L40.2 34.8A7.8 7.8 0 0 1 36.2 28Z" stroke="#9dffe8" stroke-opacity=".62" stroke-width="4" filter="url(#qea-blur)"/>
+      <path d="M36.2 28A7.8 7.8 0 1 1 47.8 34.8L50.2 45.4Q50.7 47.9 48 47.9H40Q37.3 47.9 37.8 45.4L40.2 34.8A7.8 7.8 0 0 1 36.2 28Z" stroke="#a7ffe2" stroke-width="1.3" fill="url(#qea-key)"/>
+      <path d="M37 29Q39 20 47.5 22.3Q41 18.5 37.6 24.9Z" fill="#2c7970"/>
+      <path d="M39 46.3L41.4 35.1M39 46.3H49" stroke="#28796c" stroke-width=".85"/>
+    </g>
+    <g transform="matrix(1 .15 0 1 260 74)">
+      <ellipse rx="9.3" ry="3.9" fill="#0b4a40" stroke="#82f7cd" stroke-width=".8"/>
+      <ellipse cx="53" rx="9.3" ry="3.9" fill="#0b4a40" stroke="#82f7cd" stroke-width=".8"/>
+    </g>
+    <path d="M260 74V54C260 19 313 27 313 62V82" stroke="#7cf9d2" stroke-width="17" opacity=".35" filter="url(#qea-blur)"/>
+    <path d="M252 74V54C252 8.6 321 16.6 321 62V82C321 86 305 84 305 80V62C305 37 268 29 268 54V74C268 78 252 76 252 74Z" fill="url(#qea-hoop)" stroke="#9afee4" stroke-width=".9"/>
+    <path d="M252 74V54C252 8.6 321 16.6 321 62V82C321 86 305 84 305 80V62C305 37 268 29 268 54V74C268 78 252 76 252 74Z" fill="url(#qea-reflect)"/>
+    <path d="M254.6 70V53C254.6 13 316.8 21.3 316.8 62V77" stroke="#b3ffea" stroke-opacity=".64" stroke-width="1.15"/>
+    <path d="M266 71V54C266 25 308.4 34 308.4 62V78" stroke="#c0fff3" stroke-opacity=".63" stroke-width="1.12"/>
+    <path d="M257 42C267 16.3 303 21.5 315.6 45.2" stroke="#e0fff7" stroke-width="1.05"/>
+    <path d="M259 38C267 17.4 295 22.2 304 31" stroke="#e6fffa" stroke-width="2.35" opacity=".66" filter="url(#qea-soft)"/>
+    <path d="M253 65Q261 69 267 66M306 68Q312 73 320 70" stroke="#dcfff6" stroke-width=".7" opacity=".5"/>
+    <path d="M246 71L247 76L254 77L247 78L246 83L245 78L239 77L245 76Z" fill="#effffb"/>
+    <circle cx="246" cy="77" r="3.7" fill="#adffe6" filter="url(#qea-blur)"/>
+    <circle cx="318" cy="150" r="2.4" fill="#b9fff0" filter="url(#qea-blur)"/>
+    <circle cx="318" cy="150" r=".9" fill="#b9fff0"/>
+  </g>
+</svg>

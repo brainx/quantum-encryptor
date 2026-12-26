@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   encryptFile,
   type DownloadResult,
@@ -7,7 +7,7 @@ import {
   type InspectKeyOperation
 } from "../../api";
 import { isAbortError, safeOperationError } from "../../api/errors";
-import { ActionButton } from "../../components/ActionButton";
+import { ReviewForm } from "../../components/ReviewForm";
 import { FilePicker } from "../../components/FilePicker";
 import { Notice } from "../../components/Notice";
 import { RecipientFields } from "../../components/RecipientFields";
@@ -87,8 +87,7 @@ export function EncryptWorkflow({
     clearOutcome();
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function submit() {
     const { keys, expected } = recipients;
     if (!canEncrypt || !file || !keys || inFlightRef.current) return;
 
@@ -133,8 +132,15 @@ export function EncryptWorkflow({
       title="Encrypt a file"
     >
       {capability.available && (
-        <form className="encryption-form" onSubmit={submit}>
+        <ReviewForm
+          className="encryption-form" operation="encryption"
+          ready={canEncrypt} busy={busy} onConfirm={submit}
+          files={file ? [file] : []} outputs={[outputFilename.trim()]}
+          recipients={recipients.rows}
+          version={recipients.multiple ? health.multiRecipientFormatVersion : health.formatVersion}
+        >
           <FilePicker
+            kind="file"
             disabled={busy}
             error={fileError ?? undefined}
             file={file}
@@ -144,41 +150,20 @@ export function EncryptWorkflow({
             onFile={selectFile}
           />
           <RecipientFields id="encrypt" recipients={recipients} disabled={busy} maxPemBytes={health.maxPemBytes} />
-          <section aria-label="Encryption review" className="workflow-review">
-            <h2>Review</h2>
-            <dl className="review-list">
-              <div>
-                <dt>File</dt>
-                <dd>{file ? file.name : "Not selected"}</dd>
-              </div>
-              <div>
-                <dt>Size</dt>
-                <dd>{file ? formatBytes(file.size) : "Not selected"}</dd>
-              </div>
-              {recipients.keys && <div>
-                <dt>Recipients</dt>
-                <dd>{recipients.rows.map(row => row.file?.name).join(", ")}</dd>
-              </div>}
-            </dl>
-            <div className="output-filename-field">
-              <label htmlFor="encrypt-output-filename">Output filename</label>
-              <input
-                id="encrypt-output-filename"
-                disabled={busy}
-                onChange={(event) => updateOutputFilename(event.target.value)}
-                type="text"
-                value={outputFilename}
-              />
-            </div>
-            {readinessReason && !busy && !fileError && (
-              <p className="workflow-readiness-reason" role="status">{readinessReason}</p>
-            )}
-          </section>
-
-          <ActionButton busy={busy} busyLabel="Encrypting locally" disabled={!canEncrypt} type="submit">
-            Encrypt file
-          </ActionButton>
-        </form>
+          <div className="output-filename-field">
+            <label htmlFor="encrypt-output-filename">Output filename</label>
+            <input
+              id="encrypt-output-filename"
+              disabled={busy}
+              onChange={(event) => updateOutputFilename(event.target.value)}
+              type="text"
+              value={outputFilename}
+            />
+          </div>
+          {readinessReason && !busy && !fileError && (
+            <p className="workflow-readiness-reason" role="status">{readinessReason}</p>
+          )}
+        </ReviewForm>
       )}
 
       {error && <Notice kind="error" title="Encryption failed">{error}</Notice>}

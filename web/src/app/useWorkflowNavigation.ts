@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useState } from "react";
 import { readLargeFileRecovery } from "../lib/largeFileRecovery";
-import type { View } from "./navigation";
+import type { LargeFileMode } from "../api/largeFiles";
+import { sectionFor, type View } from "./navigation";
 
 const leaveMessages: Partial<Record<View, string>> = {
   generate: "Generated keys are still available. Leave this workflow and clear them?",
@@ -15,6 +16,7 @@ export function useWorkflowNavigation() {
   const [activeView, setActiveView] = useState<View>(() => readLargeFileRecovery() ? "large-files" : "encrypt");
   const [pendingView, setPendingView] = useState<View | null>(null);
   const [canRecover, onRecoveryChange] = useState(false);
+  const [largeMode, setLargeMode] = useState<LargeFileMode>("encrypt");
 
   // A departing workflow's cleanup must never clear a new workflow's warning.
   const onPendingChange = useCallback((pending: boolean) => {
@@ -36,10 +38,13 @@ export function useWorkflowNavigation() {
 
   function navigate(nextView: View) {
     if (nextView === activeView || (warning && !window.confirm(warning))) return;
+    if (nextView === "large-files") {
+      setLargeMode(sectionFor(activeView, largeMode).operation ?? "encrypt");
+    }
     setPendingView(null);
     onRecoveryChange(false);
     setActiveView(nextView);
   }
 
-  return { activeView, navigate, onPendingChange, onRecoveryChange };
+  return { activeView, navigate, largeMode, setLargeMode, onPendingChange, onRecoveryChange };
 }

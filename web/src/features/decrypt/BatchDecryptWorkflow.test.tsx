@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { confirmReview } from "../../components/ReviewForm.test-utils";
 import { ApiError, type DownloadResult } from "../../api";
 import { READY_HEALTH } from "../../test/fixtures";
 import { BatchDecryptWorkflow } from "./BatchDecryptWorkflow";
@@ -67,7 +68,7 @@ describe("BatchDecryptWorkflow", () => {
 
     expect(screen.getByRole("alert")).toHaveTextContent("Files were not added.");
     expect(screen.queryByRole("list", { name: "Selected files" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Decrypt batch" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review decryption" })).toBeDisabled();
     expect(decrypt).not.toHaveBeenCalled();
   });
 
@@ -108,7 +109,7 @@ describe("BatchDecryptWorkflow", () => {
     await user.type(screen.getByLabelText("Private key password"), PASSWORD);
 
     expect(await screen.findByText("A supported encrypted private key is required to decrypt files.")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Decrypt batch" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review decryption" })).toBeDisabled();
     expect(decrypt).not.toHaveBeenCalled();
   });
 
@@ -122,8 +123,8 @@ describe("BatchDecryptWorkflow", () => {
     await prepareBatch(user);
 
     expect(screen.getByText("ML-KEM-768")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Decrypt batch" })).toBeEnabled();
-    await user.click(screen.getByRole("button", { name: "Decrypt batch" }));
+    expect(screen.getByRole("button", { name: "Review decryption" })).toBeEnabled();
+    await confirmReview(user, "Decrypt batch");
     expect(await screen.findByRole("button", { name: "Download report.txt" })).toBeVisible();
   });
 
@@ -137,7 +138,7 @@ describe("BatchDecryptWorkflow", () => {
 
     expect(screen.getByLabelText("Private key password")).toHaveValue("");
     expect(screen.getByText("Inspecting private key.")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Decrypt batch" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review decryption" })).toBeDisabled();
     expect(screen.queryByText("Supported encrypted private key; match not yet verified")).not.toBeInTheDocument();
   });
 
@@ -150,7 +151,7 @@ describe("BatchDecryptWorkflow", () => {
     render(<BatchDecryptWorkflow decrypt={decrypt} health={READY_HEALTH} inspect={inspect} save={save} onPendingResultsChange={onPendingResultsChange} />);
     await prepareBatch(user, [new File(["a"], "a.txt.pqc"), new File(["b"], "b.txt.pqc")]);
 
-    await user.click(screen.getByRole("button", { name: "Decrypt batch" }));
+    await confirmReview(user, "Decrypt batch");
 
     const secondDownload = await screen.findByRole("button", { name: "Download b.txt" });
     expect(screen.getByText("2 of 2 files processed · 2 decrypted · 0 failed · 0 cancelled")).toBeVisible();
@@ -173,7 +174,7 @@ describe("BatchDecryptWorkflow", () => {
     expect(screen.queryByRole("region", { name: "Batch results" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Files to decrypt")).toBeEnabled();
     expect(screen.getByLabelText("Private key")).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Decrypt batch" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review decryption" })).toBeDisabled();
     expect(onPendingResultsChange).toHaveBeenLastCalledWith(false);
   });
 
@@ -184,7 +185,7 @@ describe("BatchDecryptWorkflow", () => {
     render(<BatchDecryptWorkflow decrypt={decrypt} health={READY_HEALTH} inspect={vi.fn().mockResolvedValue(privateKeyInspection())} />);
     await prepareBatch(user, [new File(["a"], "first.txt.pqc"), new File(["b"], "second.txt.pqc")]);
 
-    await user.click(screen.getByRole("button", { name: "Decrypt batch" }));
+    await confirmReview(user, "Decrypt batch");
 
     expect(screen.getByLabelText("Private key password")).toHaveValue("");
     expect(screen.getByLabelText("Private key password")).toBeDisabled();
@@ -212,7 +213,7 @@ describe("BatchDecryptWorkflow", () => {
     const names = ["report.txt.pqc", "REPORT.TXT.PQC", "a?.txt.pqc", "a*.txt.pqc", ".pqc", "photo_encrypted.pqc"];
     await prepareBatch(user, names.map((name) => new File(["ciphertext"], name)));
 
-    await user.click(screen.getByRole("button", { name: "Decrypt batch" }));
+    await confirmReview(user, "Decrypt batch");
 
     await screen.findByText("6 of 6 files processed · 6 decrypted · 0 failed · 0 cancelled");
     expect(decrypt.mock.calls.map((call) => call[3])).toEqual([
@@ -228,7 +229,7 @@ describe("BatchDecryptWorkflow", () => {
     render(<BatchDecryptWorkflow decrypt={decrypt} health={READY_HEALTH} inspect={vi.fn().mockResolvedValue(privateKeyInspection())} />);
     await prepareBatch(user, [new File(["bad"], "bad.txt.pqc"), new File(["good"], "good.txt.pqc")]);
 
-    await user.click(screen.getByRole("button", { name: "Decrypt batch" }));
+    await confirmReview(user, "Decrypt batch");
 
     expect(await screen.findByRole("button", { name: "Download good.txt" })).toBeVisible();
     expect(screen.getByRole("alert")).toHaveTextContent("The file could not be authenticated. Check the encrypted file, private key, and password.");
@@ -247,7 +248,7 @@ describe("BatchDecryptWorkflow", () => {
     const onPendingResultsChange = vi.fn();
     render(<BatchDecryptWorkflow decrypt={decrypt} health={READY_HEALTH} inspect={inspect} save={save} onPendingResultsChange={onPendingResultsChange} />);
     await prepareBatch(user);
-    await user.click(screen.getByRole("button", { name: "Decrypt batch" }));
+    await confirmReview(user, "Decrypt batch");
     const downloadButton = await screen.findByRole("button", { name: "Download report.txt" });
 
     await user.click(downloadButton);
@@ -273,7 +274,7 @@ describe("BatchDecryptWorkflow", () => {
     const save = vi.fn();
     render(<BatchDecryptWorkflow decrypt={decrypt} health={READY_HEALTH} inspect={inspect} save={save} />);
     await prepareBatch(user, [new File(["1"], "first.txt.pqc"), new File(["2"], "second.txt.pqc"), new File(["3"], "third.txt.pqc")]);
-    await user.click(screen.getByRole("button", { name: "Decrypt batch" }));
+    await confirmReview(user, "Decrypt batch");
     await waitFor(() => expect(decrypt).toHaveBeenCalledTimes(2));
 
     expect(screen.getByLabelText("Files to decrypt")).toBeDisabled();
@@ -300,7 +301,7 @@ describe("BatchDecryptWorkflow", () => {
     const decrypt = vi.fn().mockRejectedValue(new ApiError(500, "internal_error", "private server detail"));
     render(<BatchDecryptWorkflow decrypt={decrypt} health={READY_HEALTH} inspect={inspect} />);
     await prepareBatch(user);
-    await user.click(screen.getByRole("button", { name: "Decrypt batch" }));
+    await confirmReview(user, "Decrypt batch");
 
     expect(await screen.findByText("Failed")).toBeVisible();
     expect(screen.getByText("1 of 1 files processed · 0 decrypted · 1 failed · 0 cancelled")).toBeVisible();
@@ -319,7 +320,7 @@ describe("BatchDecryptWorkflow", () => {
       onPendingResultsChange={onPendingResultsChange}
     />);
     await prepareBatch(user);
-    await user.click(screen.getByRole("button", { name: "Decrypt batch" }));
+    await confirmReview(user, "Decrypt batch");
     await screen.findByRole("button", { name: "Download report.txt" });
     expect(onPendingResultsChange).toHaveBeenLastCalledWith(true);
 
@@ -339,7 +340,7 @@ describe("BatchDecryptWorkflow", () => {
     const onPendingResultsChange = vi.fn();
     const { unmount } = render(<BatchDecryptWorkflow decrypt={decrypt} health={READY_HEALTH} inspect={vi.fn().mockResolvedValue(privateKeyInspection())} onPendingResultsChange={onPendingResultsChange} />);
     await prepareBatch(user);
-    await user.click(screen.getByRole("button", { name: "Decrypt batch" }));
+    await confirmReview(user, "Decrypt batch");
 
     unmount();
     await act(async () => { active.resolve(plaintext()); await active.promise; });

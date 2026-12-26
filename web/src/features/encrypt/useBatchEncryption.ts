@@ -9,6 +9,10 @@ export type BatchEncryptionItem = Omit<BatchFileItem, "status"> & {
   status: Exclude<BatchFileItem["status"], "processing"> | "encrypting";
 };
 
+export function batchEncryptedNames(files: readonly File[]) {
+  return uniqueBatchFilenames(files.map((file) => `${sanitizeBatchFilename(file.name)}.pqc`));
+}
+
 function encryptionError(error: unknown): string {
   return safeOperationError(error, "Could not encrypt this file. Confirm the recipient key and try again.");
 }
@@ -17,7 +21,7 @@ export function useBatchEncryption(encrypt: EncryptFileOperation) {
   const { items, busy, start: startFiles, cancel, clear } = useBatchFiles(encryptionError);
   const start = useCallback((files: readonly File[], publicKey: EncryptionKeys, expectedRecipientFingerprint?: string) => {
     if (files.length === 0 || files.length > MAX_BATCH_FILES) return;
-    const names = uniqueBatchFilenames(files.map((file) => `${sanitizeBatchFilename(file.name)}.pqc`));
+    const names = batchEncryptedNames(files);
     startFiles(
       files.map((file, index) => ({ file, outputFilename: names[index] })),
       (file, outputFilename, signal) => expectedRecipientFingerprint === undefined

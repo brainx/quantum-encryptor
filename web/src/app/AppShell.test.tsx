@@ -23,7 +23,8 @@ it("exposes semantic navigation and changes workflows", async () => {
   expect(screen.getByText("Local engine")).toBeVisible();
 });
 
-it("keeps a supplied availability reason in capability details", () => {
+it("keeps a supplied availability reason in capability details", async () => {
+  const user = userEvent.setup();
   const health = {
     ...READY_HEALTH,
     capabilities: {
@@ -41,19 +42,37 @@ it("keeps a supplied availability reason in capability details", () => {
     </AppShell>
   );
 
-  expect(screen.getAllByText("Uses the device-bound crypto provider.")).toHaveLength(2);
+  await user.click(screen.getByText("Capability details"));
+  expect(screen.getByText("Uses the device-bound crypto provider.")).toBeVisible();
 });
 
-it("places narrow-layout workflow navigation before the main content in keyboard order", () => {
+it("opens navigation before the main content and restores focus on Escape or selection", async () => {
+  const user = userEvent.setup();
+  const onNavigate = vi.fn();
   render(
-    <AppShell activeView="encrypt" health={READY_HEALTH} onNavigate={() => undefined}>
+    <AppShell activeView="encrypt" health={READY_HEALTH} onNavigate={onNavigate}>
       <h1>Encrypt a file</h1>
     </AppShell>
   );
 
-  const mobileNavigation = screen.getByRole("navigation", { name: "Mobile workflows" });
+  const toggle = screen.getByRole("button", { name: "Open navigation" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await user.click(toggle);
+  const navigation = screen.getByRole("navigation", { name: "Workflows" });
   const main = screen.getByRole("main");
 
-  expect(mobileNavigation.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(mobileNavigation).toContainElement(screen.getByRole("link", { name: "Encrypt" }));
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(navigation.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await user.tab();
+  expect(screen.getByRole("button", { name: "Encrypt" })).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(toggle).toHaveFocus();
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(onNavigate).not.toHaveBeenCalled();
+
+  await user.click(toggle);
+  await user.click(screen.getByRole("button", { name: "Recipients" }));
+  expect(onNavigate).toHaveBeenCalledWith("recipients");
+  expect(toggle).toHaveFocus();
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
 });

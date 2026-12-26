@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { confirmReview } from "../../components/ReviewForm.test-utils";
 import { ApiError, type DownloadResult, type EncryptionKeys } from "../../api";
 import { READY_HEALTH } from "../../test/fixtures";
 import { BatchEncryptWorkflow } from "./BatchEncryptWorkflow";
@@ -32,6 +33,21 @@ async function prepareBatch(user: ReturnType<typeof userEvent.setup>, files = [n
 }
 
 describe("BatchEncryptWorkflow", () => {
+  it("previews the same collision-safe output names sent for encryption", async () => {
+    const user = userEvent.setup();
+    const encrypt = vi.fn((_file: File, _key: EncryptionKeys, name: string) => Promise.resolve(ciphertext(name)));
+    render(<BatchEncryptWorkflow health={READY_HEALTH} inspect={vi.fn().mockResolvedValue(publicKeyInspection())} encrypt={encrypt} />);
+    await prepareBatch(user, [new File(["first"], "notes.txt"), new File(["second"], "notes.txt")]);
+    await user.click(screen.getByRole("button", { name: "Review encryption" }));
+    const review = screen.getByRole("region", { name: "Review encryption" });
+    expect(review).toHaveTextContent("notes.txt.pqc");
+    expect(review).toHaveTextContent("notes.txt-2.pqc");
+    expect(encrypt).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Encrypt batch" }));
+    await screen.findByRole("button", { name: "Download notes.txt-2.pqc" });
+    expect(encrypt.mock.calls.map(call => call[2])).toEqual(["notes.txt.pqc", "notes.txt-2.pqc"]);
+  });
+
   it("uses the same complete group for every file and clears all recipients together", async () => {
     const user = userEvent.setup();
     const other = `QE1-SHA3-256:${"b".repeat(64)}`;
@@ -47,7 +63,7 @@ describe("BatchEncryptWorkflow", () => {
     const second = new File(["PEM"], "second.pem");
     await user.upload(screen.getByLabelText("Recipient 2 public key"), second);
     await screen.findByText(other);
-    await user.click(screen.getByRole("button", { name: "Encrypt batch" }));
+    await confirmReview(user, "Encrypt batch");
     await screen.findByRole("button", { name: "Download b.txt.pqc" });
     for (const [index, file] of files.entries()) {
       expect(encrypt).toHaveBeenNthCalledWith(index + 1, file, { recipients: [
@@ -73,7 +89,7 @@ describe("BatchEncryptWorkflow", () => {
     const field = screen.getByLabelText("Expected recipient fingerprint (optional)");
     await user.type(field, expected as string);
     expect(field).toHaveAttribute("aria-invalid", "true");
-    expect(screen.getByRole("button", { name: "Encrypt batch" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review encryption" })).toBeDisabled();
     fireEvent.submit(field.closest("form")!);
     expect(encrypt).not.toHaveBeenCalled();
   });
@@ -87,7 +103,7 @@ describe("BatchEncryptWorkflow", () => {
     await prepareBatch(user, files);
     const field = screen.getByLabelText("Expected recipient fingerprint (optional)");
     await user.type(field, ` ${FINGERPRINT} `);
-    await user.click(screen.getByRole("button", { name: "Encrypt batch" }));
+    await confirmReview(user, "Encrypt batch");
     expect(field).toBeDisabled();
     fireEvent.change(field, { target: { value: `QE1-SHA3-256:${"b".repeat(64)}` } });
     expect(field).toHaveValue(` ${FINGERPRINT} `);
@@ -137,7 +153,7 @@ describe("BatchEncryptWorkflow", () => {
 
     expect(screen.getByRole("alert")).toHaveTextContent("Files were not added.");
     expect(screen.queryByRole("list", { name: "Selected files" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Encrypt batch" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review encryption" })).toBeDisabled();
     expect(encrypt).not.toHaveBeenCalled();
   });
 
@@ -170,7 +186,7 @@ describe("BatchEncryptWorkflow", () => {
     await user.upload(screen.getByLabelText("Recipient public key"), new File(["PEM"], "recipient.pem"));
 
     expect(await screen.findByText(message)).toBeVisible();
-    expect(screen.getByRole("button", { name: "Encrypt batch" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review encryption" })).toBeDisabled();
     expect(screen.queryByText(FINGERPRINT)).not.toBeInTheDocument();
     expect(encrypt).not.toHaveBeenCalled();
   });
@@ -181,11 +197,11 @@ describe("BatchEncryptWorkflow", () => {
     const inspect = vi.fn().mockResolvedValueOnce(publicKeyInspection()).mockReturnValueOnce(nextInspection.promise);
     render(<BatchEncryptWorkflow health={READY_HEALTH} inspect={inspect} />);
     await prepareBatch(user);
-    expect(screen.getByRole("button", { name: "Encrypt batch" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Review encryption" })).toBeEnabled();
 
     await user.upload(screen.getByLabelText("Recipient public key"), new File(["next"], "next.pem"));
 
-    expect(screen.getByRole("button", { name: "Encrypt batch" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review encryption" })).toBeDisabled();
     expect(screen.queryByText(FINGERPRINT)).not.toBeInTheDocument();
     expect(screen.getByText("Inspecting recipient key.")).toBeVisible();
   });
@@ -201,7 +217,7 @@ describe("BatchEncryptWorkflow", () => {
 
     expect(screen.getByText(FINGERPRINT)).toBeVisible();
     expect(screen.getByText(/compare this complete fingerprint with the recipient/i)).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Encrypt batch" }));
+    await confirmReview(user, "Encrypt batch");
 
     const secondDownload = await screen.findByRole("button", { name: "Download b.txt.pqc" });
     expect(screen.getByText("2 of 2 files processed · 2 encrypted · 0 failed · 0 cancelled")).toBeVisible();
@@ -222,7 +238,7 @@ describe("BatchEncryptWorkflow", () => {
     expect(screen.queryByRole("region", { name: "Batch results" })).not.toBeInTheDocument();
     expect(screen.getByLabelText("Files to encrypt")).toBeEnabled();
     expect(screen.getByLabelText("Recipient public key")).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Encrypt batch" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review encryption" })).toBeDisabled();
   });
 
   it("retries a failed download from retained ciphertext without encrypting again", async () => {
@@ -234,7 +250,7 @@ describe("BatchEncryptWorkflow", () => {
     const onPendingResultsChange = vi.fn();
     render(<BatchEncryptWorkflow encrypt={encrypt} health={READY_HEALTH} inspect={inspect} save={save} onPendingResultsChange={onPendingResultsChange} />);
     await prepareBatch(user);
-    await user.click(screen.getByRole("button", { name: "Encrypt batch" }));
+    await confirmReview(user, "Encrypt batch");
     const downloadButton = await screen.findByRole("button", { name: "Download report.txt.pqc" });
 
     await user.click(downloadButton);
@@ -260,7 +276,7 @@ describe("BatchEncryptWorkflow", () => {
     const save = vi.fn();
     render(<BatchEncryptWorkflow encrypt={encrypt} health={READY_HEALTH} inspect={inspect} save={save} />);
     await prepareBatch(user, [new File(["1"], "first.txt"), new File(["2"], "second.txt"), new File(["3"], "third.txt")]);
-    await user.click(screen.getByRole("button", { name: "Encrypt batch" }));
+    await confirmReview(user, "Encrypt batch");
     await waitFor(() => expect(encrypt).toHaveBeenCalledTimes(2));
 
     expect(screen.getByLabelText("Files to encrypt")).toBeDisabled();
@@ -287,7 +303,7 @@ describe("BatchEncryptWorkflow", () => {
     const encrypt = vi.fn().mockRejectedValue(new ApiError(500, "internal_error", "private server detail"));
     render(<BatchEncryptWorkflow encrypt={encrypt} health={READY_HEALTH} inspect={inspect} />);
     await prepareBatch(user);
-    await user.click(screen.getByRole("button", { name: "Encrypt batch" }));
+    await confirmReview(user, "Encrypt batch");
 
     expect(await screen.findByText("Failed")).toBeVisible();
     expect(screen.getByText("1 of 1 files processed · 0 encrypted · 1 failed · 0 cancelled")).toBeVisible();
@@ -306,7 +322,7 @@ describe("BatchEncryptWorkflow", () => {
       onPendingResultsChange={onPendingResultsChange}
     />);
     await prepareBatch(user);
-    await user.click(screen.getByRole("button", { name: "Encrypt batch" }));
+    await confirmReview(user, "Encrypt batch");
     await screen.findByRole("button", { name: "Download report.txt.pqc" });
     expect(onPendingResultsChange).toHaveBeenLastCalledWith(true);
 

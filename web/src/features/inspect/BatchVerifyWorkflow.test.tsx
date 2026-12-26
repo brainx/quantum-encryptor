@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { confirmReview } from "../../components/ReviewForm.test-utils";
 import { ApiError, type DownloadResult, type FileVerification, type KeyInspectResult } from "../../api";
 import { READY_HEALTH } from "../../test/fixtures";
 import { BatchVerifyWorkflow } from "./BatchVerifyWorkflow";
@@ -59,7 +60,7 @@ describe("BatchVerifyWorkflow", () => {
     await userEvent.setup().upload(screen.getByLabelText("Files to verify"), files);
     expect(screen.getByRole("alert")).toHaveTextContent("Files were not added.");
     expect(screen.queryByRole("list", { name: "Selected files" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Verify batch" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review verification" })).toBeDisabled();
     expect(verify).not.toHaveBeenCalled();
   });
 
@@ -69,7 +70,7 @@ describe("BatchVerifyWorkflow", () => {
   ])("does not offer verification when the service lacks support (%#)", (health) => {
     render(<BatchVerifyWorkflow health={health} />);
     expect(screen.queryByLabelText("Files to verify")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Verify batch" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Review verification" })).not.toBeInTheDocument();
   });
 
   it.each([
@@ -85,8 +86,8 @@ describe("BatchVerifyWorkflow", () => {
     await user.upload(screen.getByLabelText("Private key"), new File(["PEM"], "key.pem"));
     await waitFor(() => expect(inspect).toHaveBeenCalled());
     await user.type(screen.getByLabelText("Private key password"), password);
-    expect(screen.getByRole("button", { name: "Verify batch" })).toBeDisabled();
-    fireEvent.submit(screen.getByRole("button", { name: "Verify batch" }).closest("form")!);
+    expect(screen.getByRole("button", { name: "Review verification" })).toBeDisabled();
+    fireEvent.submit(screen.getByRole("button", { name: "Review verification" }).closest("form")!);
     expect(verify).not.toHaveBeenCalled();
   });
 
@@ -98,7 +99,7 @@ describe("BatchVerifyWorkflow", () => {
     await user.upload(screen.getByLabelText("Files to verify"), file());
     await user.upload(screen.getByLabelText("Private key"), new File(["large key"], "private.pem"));
     expect(screen.getByRole("alert")).toHaveTextContent("This key file exceeds");
-    expect(screen.getByRole("button", { name: "Verify batch" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review verification" })).toBeDisabled();
     expect(inspect).not.toHaveBeenCalled();
     expect(verify).not.toHaveBeenCalled();
   });
@@ -117,9 +118,9 @@ describe("BatchVerifyWorkflow", () => {
     expect(screen.getByLabelText("Private key password")).toHaveValue("");
     await act(async () => first.resolve(inspection()));
     await user.type(screen.getByLabelText("Private key password"), password);
-    expect(screen.getByRole("button", { name: "Verify batch" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review verification" })).toBeDisabled();
     await act(async () => second.resolve(inspection()));
-    expect(screen.getByRole("button", { name: "Verify batch" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Review verification" })).toBeEnabled();
     expect(verify).not.toHaveBeenCalled();
   });
 
@@ -132,7 +133,7 @@ describe("BatchVerifyWorkflow", () => {
     render(<BatchVerifyWorkflow health={READY_HEALTH} inspect={vi.fn().mockResolvedValue(inspection())}
       verify={verify} save={save} onPendingResultsChange={guard} />);
     await prepare(user);
-    await user.click(screen.getByRole("button", { name: "Verify batch" }));
+    await confirmReview(user, "Verify batch");
     expect(screen.getByLabelText("Private key password")).toHaveValue("");
     expect(screen.getByLabelText("Private key password")).toBeDisabled();
     expect(screen.getByLabelText("Files to verify")).toBeDisabled();
@@ -169,7 +170,7 @@ describe("BatchVerifyWorkflow", () => {
     render(<BatchVerifyWorkflow health={READY_HEALTH} inspect={vi.fn().mockResolvedValue(inspection())}
       verify={verify} save={save} onPendingResultsChange={guard} />);
     await prepare(user, [file("bad.pqc"), file("good.pqc")]);
-    await user.click(screen.getByRole("button", { name: "Verify batch" }));
+    await confirmReview(user, "Verify batch");
     expect(await screen.findByText(/2 of 2 files processed · 1 authenticated · 1 failed/)).toBeVisible();
     expect(screen.getByText(/The file could not be authenticated/)).toBeVisible();
     const download = screen.getByRole("button", { name: "Download verification report" });
@@ -191,7 +192,7 @@ describe("BatchVerifyWorkflow", () => {
     const save = vi.fn();
     render(<BatchVerifyWorkflow health={READY_HEALTH} inspect={vi.fn().mockResolvedValue(inspection())} verify={verify} save={save} />);
     await prepare(user, [file("complete.pqc"), file("active.pqc"), file("queued.pqc")]);
-    await user.click(screen.getByRole("button", { name: "Verify batch" }));
+    await confirmReview(user, "Verify batch");
     await waitFor(() => expect(verify).toHaveBeenCalledTimes(2));
     await user.click(screen.getByRole("button", { name: "Cancel batch" }));
     expect(screen.getByRole("button", { name: "Clear batch" })).toBeDisabled();
@@ -212,7 +213,7 @@ describe("BatchVerifyWorkflow", () => {
     const { unmount } = render(<BatchVerifyWorkflow health={READY_HEALTH} inspect={vi.fn().mockResolvedValue(inspection())}
       verify={verify} onPendingResultsChange={guard} />);
     await prepare(user, [file(), file()]);
-    await user.click(screen.getByRole("button", { name: "Verify batch" }));
+    await confirmReview(user, "Verify batch");
     unmount();
     expect(verify.mock.calls[0][3].aborted).toBe(true);
     expect(guard).toHaveBeenLastCalledWith(false);

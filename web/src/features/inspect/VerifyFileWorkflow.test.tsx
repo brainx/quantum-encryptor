@@ -1,6 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { confirmReview } from "../../components/ReviewForm.test-utils";
 import { ApiError, type EncryptedFileInspection, type FileVerification } from "../../api";
 import { READY_HEALTH } from "../../test/fixtures";
 import { VerifyFileWorkflow } from "./VerifyFileWorkflow";
@@ -37,6 +38,9 @@ describe("VerifyFileWorkflow", () => {
     render(<VerifyFileWorkflow health={READY_HEALTH} inspectFile={inspectFile} inspectKey={inspectPrivate()} verify={verify} />);
     await prepare(user);
     expect(screen.getByText("Recipients").nextElementSibling).toHaveTextContent("2");
+    await user.click(screen.getByRole("button", { name: "Review verification" }));
+    expect(verify).not.toHaveBeenCalled();
+    expect(screen.getByRole("region", { name: "Review verification" })).toHaveTextContent("message.pqc");
     await user.click(screen.getByRole("button", { name: "Verify file" }));
     if (count === 2) expect(await screen.findByText("File authenticated")).toBeVisible();
     else expect(await screen.findByText(/did not return a complete authentication report/)).toBeVisible();
@@ -52,7 +56,7 @@ describe("VerifyFileWorkflow", () => {
     await prepare(userEvent.setup());
     expect(screen.getByText("Metadata only — not authenticated")).toBeVisible();
     expect(screen.getByText("Verification unavailable")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Verify file" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review verification" })).toBeDisabled();
   });
 
   it("rejects oversized files before uploading and suppresses stale metadata after selection changes", async () => {
@@ -81,7 +85,7 @@ describe("VerifyFileWorkflow", () => {
     await user.upload(screen.getByLabelText("Private key", { exact: true }), new File(["PEM"], "private.pem"));
     await user.type(screen.getByLabelText("Private key password", { exact: true }), password);
     expect(screen.getByRole("alert")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Verify file" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review verification" })).toBeDisabled();
   });
 
   it("accepts matching legacy algorithms and an authenticated empty file without returning plaintext", async () => {
@@ -94,7 +98,7 @@ describe("VerifyFileWorkflow", () => {
       inspectKey={vi.fn().mockResolvedValue({ ok: true, keyInfo: { key_type: "private", private_key_encrypted: true, kem: legacy }, display: {} })}
       verify={verify} />);
     await prepare(user);
-    await user.click(screen.getByRole("button", { name: "Verify file" }));
+    await confirmReview(user, "Verify file");
     expect(screen.getByLabelText("Private key password", { exact: true })).toHaveValue("");
     expect(screen.getByLabelText("Encrypted file", { exact: true })).toBeDisabled();
     expect(verify).toHaveBeenCalledWith(expect.any(File), expect.any(File), password, expect.any(AbortSignal));
@@ -114,7 +118,7 @@ describe("VerifyFileWorkflow", () => {
     const verify = mode === "throw" ? vi.fn(() => { throw failure; }) : vi.fn().mockRejectedValue(failure);
     render(<VerifyFileWorkflow health={READY_HEALTH} inspectFile={vi.fn().mockResolvedValue(inspection)} inspectKey={inspectPrivate()} verify={verify} />);
     await prepare(user);
-    await user.click(screen.getByRole("button", { name: "Verify file" }));
+    await confirmReview(user, "Verify file");
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not verify this file");
     expect(screen.getByRole("alert")).not.toHaveTextContent("private internals");
     expect(screen.getByLabelText("Private key password", { exact: true })).toHaveValue("");
@@ -126,7 +130,7 @@ describe("VerifyFileWorkflow", () => {
     render(<VerifyFileWorkflow health={READY_HEALTH} inspectFile={vi.fn().mockResolvedValue(inspection)} inspectKey={inspectPrivate()}
       verify={vi.fn().mockResolvedValue({ ...verified, verified: false })} />);
     await prepare(user);
-    await user.click(screen.getByRole("button", { name: "Verify file" }));
+    await confirmReview(user, "Verify file");
     expect(await screen.findByRole("alert")).toHaveTextContent("complete authentication report");
     expect(screen.queryByText("File authenticated")).not.toBeInTheDocument();
   });
@@ -137,7 +141,7 @@ describe("VerifyFileWorkflow", () => {
     const verify = vi.fn().mockReturnValue(new Promise<FileVerification>((accept) => { resolve = accept; }));
     const { unmount } = render(<VerifyFileWorkflow health={READY_HEALTH} inspectFile={vi.fn().mockResolvedValue(inspection)} inspectKey={inspectPrivate()} verify={verify} />);
     await prepare(user);
-    await user.click(screen.getByRole("button", { name: "Verify file" }));
+    await confirmReview(user, "Verify file");
     unmount();
     expect(verify.mock.calls[0][3].aborted).toBe(true);
     await act(async () => resolve(verified));

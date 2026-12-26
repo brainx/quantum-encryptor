@@ -1,3 +1,4 @@
+import { confirmReview } from "../../components/ReviewForm.test-utils";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -59,12 +60,14 @@ describe("LargeFilesWorkflow", () => {
     render(<LargeFilesWorkflow health={groupHealth} operations={api} inspect={inspectKeys} />);
     const { key } = await prepare(user);
     await user.click(screen.getByRole("button", { name: "Add recipient" }));
-    const submit = screen.getByRole("button", { name: "Encrypt large file" });
+    const submit = screen.getByRole("button", { name: "Review encryption" });
     expect(submit).toBeDisabled();
     const second = new File(["second"], "second.pem");
     await user.upload(screen.getByLabelText("Recipient 2 public key"), second);
     await screen.findByText(other);
     await user.click(submit);
+    expect(api.start).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Encrypt large file" }));
     await screen.findByRole("button", { name: "Download result" });
     expect(api.start).toHaveBeenCalledWith("job-one", {
       recipients: [{ file: key, fingerprint }, { file: second, fingerprint: other }]
@@ -107,7 +110,7 @@ describe("LargeFilesWorkflow", () => {
     render(<LargeFilesWorkflow health={health} operations={api} />);
     const retry = await screen.findByRole("button", { name: "Retry status" });
     expect(screen.getByLabelText("Operation")).toBeDisabled();
-    expect(screen.queryByRole("button", { name: "Encrypt large file" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Review encryption" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Download result" })).not.toBeInTheDocument();
     await userEvent.setup().click(retry);
     expect(await screen.findByText("File authenticated")).toBeVisible();
@@ -190,7 +193,7 @@ describe("LargeFilesWorkflow", () => {
     const field = screen.getByLabelText("Expected recipient fingerprint (optional)");
     await user.type(field, expected as string);
     expect(field).toHaveAttribute("aria-invalid", "true");
-    expect(screen.getByRole("button", { name: "Encrypt large file" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review encryption" })).toBeDisabled();
     fireEvent.submit(field.closest("form")!);
     expect(api.create).not.toHaveBeenCalled();
     expect(api.upload).not.toHaveBeenCalled();
@@ -207,7 +210,7 @@ describe("LargeFilesWorkflow", () => {
     const field = screen.getByLabelText("Expected recipient fingerprint (optional)");
     await user.type(field, ` ${fingerprint} `);
     expect(screen.getByText("Expected fingerprint matches the selected public key.")).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Encrypt large file" }));
+    await confirmReview(user, "Encrypt large file");
     await waitFor(() => expect(api.upload).toHaveBeenCalled());
     expect(field).toBeDisabled();
     fireEvent.change(field, { target: { value: "" } });
@@ -243,7 +246,7 @@ describe("LargeFilesWorkflow", () => {
     vi.mocked(api.start).mockResolvedValue(snapshot("encrypt", { phase }));
     render(<LargeFilesWorkflow health={health} inspect={inspect()} operations={api} />);
     await prepare(user);
-    await user.click(screen.getByRole("button", { name: "Encrypt large file" }));
+    await confirmReview(user, "Encrypt large file");
     expect(await screen.findByText(message)).toBeVisible();
     expect(screen.queryByText("unknown private phase")).not.toBeInTheDocument();
   });
@@ -260,7 +263,7 @@ describe("LargeFilesWorkflow", () => {
     render(<LargeFilesWorkflow health={health} operations={api} inspect={inspect()} />);
     await user.upload(screen.getByLabelText("File to encrypt"), new File(["a".repeat(11)], "large.bin"));
     expect(screen.getByRole("alert")).toHaveTextContent("exceeds the 10 B limit");
-    expect(screen.getByRole("button", { name: "Encrypt large file" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review encryption" })).toBeDisabled();
     await user.selectOptions(screen.getByLabelText("Operation"), "decrypt");
     await user.upload(screen.getByLabelText("Encrypted file"), new File(["a".repeat(21)], "large.pqc"));
     expect(screen.getByRole("alert")).toHaveTextContent("exceeds the 20 B limit");
@@ -278,7 +281,7 @@ describe("LargeFilesWorkflow", () => {
     await user.upload(screen.getByLabelText("File to encrypt"), new File(["abc"], "file.txt"));
     await user.upload(screen.getByLabelText("Recipient public key"), new File(["PEM"], "public.pem"));
     expect(await screen.findByRole("alert")).toHaveTextContent("Choose a supported public key");
-    expect(screen.getByRole("button", { name: "Encrypt large file" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review encryption" })).toBeDisabled();
   });
 
   it("rejects public or unencrypted private material for decryption", async () => {
@@ -290,7 +293,7 @@ describe("LargeFilesWorkflow", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Choose a supported encrypted private key");
     await user.upload(screen.getByLabelText("Private key", { exact: true }), new File(["PEM"], "unencrypted.pem"));
     expect(await screen.findByRole("alert")).toHaveTextContent("Choose a supported encrypted private key");
-    expect(screen.getByRole("button", { name: "Decrypt large file" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review decryption" })).toBeDisabled();
   });
 
   it("clears passwords immediately, locks inputs, and keeps a plaintext warning after downloading", async () => {
@@ -301,7 +304,7 @@ describe("LargeFilesWorkflow", () => {
     const onSensitiveResultChange = vi.fn();
     render(<LargeFilesWorkflow health={health} inspect={inspect()} operations={api} onSensitiveResultChange={onSensitiveResultChange} />);
     const { key } = await prepare(user, "decrypt");
-    await user.click(screen.getByRole("button", { name: "Decrypt large file" }));
+    await confirmReview(user, "Decrypt large file");
     expect(screen.getByLabelText("Private key password", { exact: true })).toHaveValue("");
     expect(screen.getByLabelText("Private key password", { exact: true })).toBeDisabled();
     expect(screen.getByLabelText("Operation")).toBeDisabled();
@@ -328,7 +331,7 @@ describe("LargeFilesWorkflow", () => {
     vi.mocked(api.download).mockImplementationOnce(() => { throw new Error("private browser detail"); });
     render(<LargeFilesWorkflow health={health} inspect={inspect()} operations={api} />);
     await prepare(user);
-    await user.click(screen.getByRole("button", { name: "Encrypt large file" }));
+    await confirmReview(user, "Encrypt large file");
     await user.click(await screen.findByRole("button", { name: "Download result" }));
     expect(screen.getByRole("alert")).toHaveTextContent("download could not be requested");
     expect(screen.getByRole("alert")).not.toHaveTextContent("private browser detail");
@@ -345,7 +348,7 @@ describe("LargeFilesWorkflow", () => {
     vi.mocked(api.cancel).mockReturnValue(cancellation.promise);
     render(<LargeFilesWorkflow health={health} inspect={inspect()} operations={api} />);
     await prepare(user);
-    await user.click(screen.getByRole("button", { name: "Encrypt large file" }));
+    await confirmReview(user, "Encrypt large file");
     await user.click(await screen.findByRole("button", { name: "Cancel operation" }));
     expect(screen.getByText(/Cancellation requested/)).toBeVisible();
     expect(screen.getByLabelText("Operation")).toBeDisabled();
@@ -362,7 +365,7 @@ describe("LargeFilesWorkflow", () => {
     } }));
     render(<LargeFilesWorkflow health={health} inspect={inspect()} operations={api} />);
     await prepare(user, "verify");
-    await user.click(screen.getByRole("button", { name: "Verify large file" }));
+    await confirmReview(user, "Verify large file");
     expect(await screen.findByText("File authenticated")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Download result" })).not.toBeInTheDocument();
     expect(api.download).not.toHaveBeenCalled();
@@ -377,6 +380,6 @@ describe("LargeFilesWorkflow", () => {
     await user.type(screen.getByLabelText("Private key password", { exact: true }), "different password");
     await user.selectOptions(screen.getByLabelText("Operation"), "verify");
     expect(screen.getByLabelText("Private key password", { exact: true })).toHaveValue("");
-    expect(screen.getByRole("button", { name: "Verify large file" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Review verification" })).toBeDisabled();
   });
 });
